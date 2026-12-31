@@ -1,0 +1,14 @@
+table: Invoices
+columns: Customer | Owner | Amount
+avatar: Owner
+total: Amount | USD
+group: Overdue | blocked
+row: Harbor Foods | Priya | 1250
+row: Brightpath | Maya | 640
+group: Due | running
+row: Atlas Rail | Maya | 3100
+row: Kestrel Bank | Tomás | 2400
+group: Paid | passed
+row: Cedar Clinic | Priya | 1980
+row: Lumen Labs | Tomás | 860
+row: Fieldnote | Maya | 420

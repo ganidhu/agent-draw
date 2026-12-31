@@ -1,0 +1,10 @@
+board: Viyana release
+step api | API refresh | status=passed
+step ui | New dashboard | status=passed
+step tests | Integration tests | status=running | detail=Verify feature compatibility
+step release | Release candidate | status=next
+api -> tests
+ui -> tests
+tests -> release
+meta: Priority | Normal
+meta: Gate | All checks passed

@@ -1,0 +1,8 @@
+title: Viyana release plan
+direction: TB
+design "Design review" [tone=good]
+implementation "Implementation" [tone=info]
+review "Review changes" [tone=warn]
+test "Run tests" [tone=info]
+release "Release candidate" [tone=good]
+design -> implementation -> review -> test -> release

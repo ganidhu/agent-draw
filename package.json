@@ -1,0 +1,10 @@
+{
+  "name": "agent-draw-renderer",
+  "private": true,
+  "dependencies": {
+    "@mermaid-js/mermaid-cli": "^12.2.0"
+  },
+  "scripts": {
+    "test": "node --test renderer/design.test.mjs"
+  }
+}

@@ -1,0 +1,14 @@
+title: Sync pipeline
+direction: TB
+
+zone edge "Edge" [tone=muted] {
+  cdn "CDN" [tone=muted]
+  web "Web app" [tone=accent, shape=rounded]
+}
+
+node api "API" [tone=info]
+db "Postgres" [shape=cylinder, tone=good]
+
+web -> api : HTTPS
+api -> db : read/write
+web -.-> cdn

@@ -1,0 +1,14 @@
+board: Viyana release plan
+theme: dark
+step ui | Dashboard refresh | status=passed | detail=Dashboard design approved
+step agent | API refresh | status=passed | detail=API changes reviewed
+step chats | Integration checks | status=running | detail=Verify compatibility
+step combine | Combine changes | status=next | detail=Integrate verified branches
+step save | Validate release | status=blocked | detail=Check data integrity
+step qa | Run regression tests | status=idle
+step main | Release | status=idle
+ui -> combine
+agent -> chats -> combine
+combine -> save -> qa -> main
+meta: Priority | Normal
+meta: Gate | All checks passed

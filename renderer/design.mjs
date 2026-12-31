@@ -1,0 +1,432 @@
+// A small, deterministic SVG renderer for structured diagrams. Never executes DSL text.
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { spawnSync } from "node:child_process";
+
+export const palettes = {
+  dark: { page:"#141414", card:"#0e0e0e", surface:"#1b1b1b", border:"#303030", muted:"#a3a3a3", ink:"#f2f2f2", line:"#508cc4", blue:"#70b8ff", green:"#72d39a", amber:"#f3bb6b", red:"#ff8585", purple:"#b59ae7", cyan:"#69cbd9", track:"#292929" },
+  light: { page:"#f5f5f6", card:"#ffffff", surface:"#f4f4f6", border:"#e3e3e7", muted:"#61616b", ink:"#212127", line:"#5985b5", blue:"#1763a6", green:"#24794b", amber:"#945b12", red:"#b33b3b", purple:"#7251a8", cyan:"#206e80", track:"#e9e9ed" },
+};
+const FONT = "Inter, Arial, Helvetica, sans-serif";
+const FONT_BYTES = fs.readFileSync(new URL("./fonts/inter-latin.woff2", import.meta.url)).toString("base64");
+const METRICS = JSON.parse(fs.readFileSync(new URL("./fonts/inter-metrics.json", import.meta.url), "utf8"));
+export const fontCSS = "@font-face{font-family:Inter;src:url(data:font/woff2;base64,"+FONT_BYTES+") format('woff2');font-weight:100 900;font-style:normal;font-display:swap;}";
+const MAX_STEPS=100, MAX_ITEMS=250, MAX_ROWS=200, MAX_COLS=8;
+const statuses = { passed:["Passed","green"], running:["Running","blue"], blocked:["Blocked","amber"], failed:["Failed","red"], next:["Next","purple"], idle:["Idle","muted"] };
+const categories = { system:"muted", prompt:"muted", chat:"purple", project:"purple", tools:"cyan", tool:"cyan", file:"blue", files:"blue", result:"amber", results:"amber", output:"amber", other:"muted" };
+const escape = s => String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&apos;");
+const num = x => Number(x.toFixed(3));
+const rect = (x,y,w,h,fill,stroke="none",r=0,extra="") => '<rect x="'+num(x)+'" y="'+num(y)+'" width="'+num(Math.max(w,0))+'" height="'+num(Math.max(h,0))+'" rx="'+r+'" fill="'+fill+'" stroke="'+stroke+'" '+extra+'/>';
+const text = (x,y,s,p,size=13,weight=400,extra="") => '<text x="'+num(x)+'" y="'+num(y)+'" fill="'+p+'" font-family="Inter, Arial, Helvetica, sans-serif" font-size="'+size+'" font-weight="'+weight+'" '+extra+'>'+escape(s)+'</text>';
+const line = (x1,y1,x2,y2,p,extra="") => '<path d="M '+num(x1)+' '+num(y1)+' L '+num(x2)+' '+num(y2)+'" fill="none" stroke="'+p+'" '+extra+'/>';
+const circle=(x,y,r,fill,stroke="none")=>'<circle cx="'+num(x)+'" cy="'+num(y)+'" r="'+r+'" fill="'+fill+'" stroke="'+stroke+'"/>';
+const tint=(c,alpha="20",bg="#0e0e0e")=>{
+  const a=parseInt(alpha,16)/255;
+  return "#"+[1,3,5].map(i=>Math.round(parseInt(c.slice(i,i+2),16)*a+parseInt(bg.slice(i,i+2),16)*(1-a)).toString(16).padStart(2,"0")).join("");
+};
+function bad(n,msg){throw new Error("line "+n+": "+msg)}
+function parts(s) { // Pipes delimit values; backslash escapes a literal pipe/backslash.
+  let a=[], cur="";
+  for(let i=0;i<s.length;i++){
+    if(s[i]==="\\" && (s[i+1]==="|" || s[i+1]==="\\"))cur+=s[++i];
+    else if(s[i]==="|"){a.push(cur.trim());cur=""}
+    else cur+=s[i];
+  }
+  a.push(cur.trim());return a;
+}
+function attributes(fields,n,allowed){
+  const o={};
+  for(const f of fields){
+    const m=f.match(/^([a-z]+)=(.*)$/i);if(!m||!allowed.includes(m[1]))bad(n,"unknown attribute '"+f+"'; use "+allowed.join(", "));
+    if(Object.hasOwn(o,m[1]))bad(n,"duplicate attribute "+m[1]);
+    o[m[1]]=m[2].trim();
+  }return o;
+}
+function required(s,n,label){if(!s)bad(n,"missing "+label);if(s.length>500)bad(n,label+" exceeds 500 characters");return s}
+function value(s,n){
+  const m=s.match(/^(\d+(?:\.\d+)?|\.\d+)\s*([kmb])?$/i);
+  if(!m)bad(n,"expected a positive numeric value, e.g. 14.8k");
+  const v=Number(m[1])*({k:1e3,m:1e6,b:1e9}[m[2]?.toLowerCase()]||1);
+  if(!Number.isFinite(v)||v<1e-6||v>1e15)bad(n,"value outside supported range");
+  return v;
+}
+function formatValue(n){return n>=1e9?compact(n/1e9)+"b":n>=1e6?compact(n/1e6)+"m":n>=1e3?compact(n/1e3)+"k":compact(n)}
+function compact(n){return String(Number(n.toFixed(1)))}
+function normalizeType(source,mode){
+  const first=source.split(/\r?\n/).find(l=>l.trim()&&!l.trim().startsWith("#"))?.trim();
+  if(!first)throw new Error("empty design");
+  if(!first.startsWith(mode+":"))throw new Error("first line must start with "+mode+":");
+}
+// The data is always parsed and validated. Visibility changes presentation only.
+const components={
+  board:{defaults:["title","frame","connectors","labels"],all:["title","frame","connectors","labels","icons","status","progress","details","agents","timings","metadata","chips","avatars","highlights","dividers"]},
+  treemap:{defaults:["title","frame","tiles","labels","values","borders"],all:["title","frame","tiles","labels","values","categories","colors","total","borders"]},
+  table:{defaults:["title","frame","headers","groups","rows"],all:["title","frame","headers","groups","rows","counts","totals","avatars","dividers","colors"]}
+};
+const aliases={detail:"details",agent:"agents",time:"timings",meta:"metadata",icon:"icons",highlight:"highlights",status_badges:"status"};
+function setVisibility(d,operation,list,line){
+  const names=list.split(/[\s,|]+/).filter(Boolean).map(x=>aliases[x.toLowerCase()]||x.toLowerCase());
+  if(!names.length)bad(line,operation+" requires component names, all or none");
+  for(const name of names){
+    if(name==="all"){for(const k of components[d.type].all)operation==="show"?d.visible.add(k):d.visible.delete(k);continue}
+    if(name==="none"){if(operation==="show")d.visible.clear();continue}
+    if(!components[d.type].all.includes(name))bad(line,"unknown "+d.type+" component "+name+"; use "+components[d.type].all.join(", "));
+    operation==="show"?d.visible.add(name):d.visible.delete(name);
+  }
+}
+export function parseDesign(source,mode){
+  normalizeType(source,mode);
+  const d={type:mode,title:"",theme:"dark",visible:new Set(components[mode].defaults),steps:[],edges:[],meta:[],items:[],columns:[],groups:[],total:null,avatar:null};
+  let group=null;const seen=new Set();
+  for(const [i,raw] of source.split(/\r?\n/).entries()){
+    const n=i+1,s=raw.trim();if(!s||s.startsWith("#"))continue;
+    const colon=s.indexOf(":"),key=colon<0?"":s.slice(0,colon).trim(),rest=colon<0?"":s.slice(colon+1).trim();
+    if(key===mode){if(d.title)bad(n,"duplicate title");d.title=required(rest,n,"title");continue}
+    if(key==="theme"){if(seen.has(key))bad(n,"duplicate theme");if(!palettes[rest])bad(n,"theme must be light or dark");d.theme=rest;seen.add(key);continue}
+    if(key==="show"||key==="hide"){setVisibility(d,key,rest,n);continue}
+    if(mode==="board"){
+      if(s.startsWith("step ")){
+        if(d.steps.length>=MAX_STEPS)bad(n,"too many steps");
+        const a=parts(s.slice(5)),id=a.shift(),title=required(a.shift(),n,"step title");
+        if(!/^[A-Za-z][\w-]{0,63}$/.test(id))bad(n,"invalid step ID");
+        if(d.steps.some(x=>x.id===id))bad(n,"duplicate step "+id);
+        const at=attributes(a,n,["status","agent","detail","time"]);
+        const status=at.status||"idle";if(!statuses[status])bad(n,"invalid status "+status);
+        for(const v of Object.values(at))required(v,n,"attribute");
+        d.steps.push({id,title,status,agent:at.agent||"",detail:at.detail||"",time:at.time||"",line:n});continue;
+      }
+      if(key==="meta"){
+        const [label,v,...extra]=parts(rest);if(extra.length||d.meta.length>=8)bad(n,"meta uses label | value (max 8)");
+        d.meta.push({label:required(label,n,"meta label"),value:required(v,n,"meta value")});continue;
+      }
+      if(s.includes("->")){
+        const ids=s.split("->").map(x=>x.trim());
+        if(ids.some(id=>!/^[A-Za-z][\w-]{0,63}$/.test(id)))bad(n,"invalid dependency; use a -> b");
+        for(let j=1;j<ids.length;j++){if(d.edges.length>=300)bad(n,"too many dependencies");d.edges.push({from:ids[j-1],to:ids[j],line:n})}continue;
+      }
+    } else if(mode==="treemap"&&key==="item"){
+      if(d.items.length>=MAX_ITEMS)bad(n,"too many tiles");
+      const [title,v,...a]=parts(rest);const at=attributes(a,n,["kind"]);
+      d.items.push({title:required(title,n,"tile label"),value:value(v||"",n),kind:required(at.kind||"other",n,"kind")});continue;
+    } else if(mode==="table"){
+      if(key==="columns"){
+        if(d.columns.length)bad(n,"duplicate columns");
+        d.columns=parts(rest);if(d.columns.length<2||d.columns.length>MAX_COLS||d.columns.some(x=>!x)||new Set(d.columns).size!==d.columns.length)bad(n,"use 2–8 unique column names");continue;
+      }
+      if(key==="total"){
+        if(d.total)bad(n,"duplicate total");
+        const [column,currency,...extra]=parts(rest);
+        if(extra.length||!column)bad(n,"total: Column | USD");
+        if(currency&&!/^[A-Z]{3}$/.test(currency))bad(n,"currency must be an ISO code");
+        try{if(currency)new Intl.NumberFormat("en-US",{style:"currency",currency})}catch{bad(n,"invalid currency")}
+        d.total={column,currency:currency||""};continue;
+      }
+      if(key==="avatar"){if(d.avatar)bad(n,"duplicate avatar column");d.avatar=rest;continue}
+      if(key==="group"){
+        const [name,tone,...extra]=parts(rest);if(extra.length||d.groups.length>=50)bad(n,"group: Label | status");
+        if(!statuses[tone||"idle"])bad(n,"invalid group status");
+        group={name:required(name,n,"group label"),status:tone||"idle",rows:[],line:n};d.groups.push(group);continue;
+      }
+      if(key==="row"){
+        if(!d.columns.length)bad(n,"define columns before rows");
+        if(!group){group={name:"",status:"idle",rows:[],line:n};d.groups.push(group)}
+        const row=parts(rest);if(row.length!==d.columns.length)bad(n,"row must have "+d.columns.length+" values");
+        if(d.groups.reduce((v,g)=>v+g.rows.length,0)>=MAX_ROWS)bad(n,"too many rows");
+        group.rows.push({cells:row,line:n});continue;
+      }
+    }
+    bad(n,"unexpected "+mode+" directive");
+  }
+  if(!d.title)throw new Error("missing "+mode+" title");
+  if(mode==="board"){
+    if(!d.steps.length)throw new Error("board requires at least one step");
+    if(!d.edges.length) for(let i=1;i<d.steps.length;i++)d.edges.push({from:d.steps[i-1].id,to:d.steps[i].id,line:d.steps[i].line});
+    const ids=new Map(d.steps.map(s=>[s.id,s]));
+    const pairs=new Set();
+    for(const e of d.edges){if(!ids.has(e.from)||!ids.has(e.to))bad(e.line,"unknown dependency "+e.from+" -> "+e.to);
+      const k=e.from+"->"+e.to;if(pairs.has(k))bad(e.line,"duplicate dependency "+k);pairs.add(k)}
+    d.steps=topological(d.steps,d.edges);
+  }
+  if(mode==="treemap"&&!d.items.length)throw new Error("treemap requires at least one item");
+  if(mode==="table"){
+    if(!d.columns.length||!d.groups.some(g=>g.rows.length))throw new Error("table requires columns and rows");
+    if(d.avatar&&!d.columns.includes(d.avatar))throw new Error("unknown avatar column "+d.avatar);
+    if(d.total){
+      const col=d.columns.indexOf(d.total.column);if(col<0)throw new Error("unknown total column "+d.total.column);
+      if(col!==d.columns.length-1)throw new Error("total column must be last");
+      d.total.index=col;
+      for(const g of d.groups)for(const r of g.rows){
+        const v=r.cells[col];
+        if(!/^-?\d+(?:\.\d{1,2})?$/.test(v)||!Number.isFinite(Number(v))||Math.abs(Number(v))>1e12)bad(r.line,"total column requires plain numeric values with at most two decimal places");
+        const cents=Math.round(Number(v)*100);
+        if(!Number.isSafeInteger(cents))bad(r.line,"numeric value exceeds safe range");
+        r.amount=cents;
+      }
+      for(const g of d.groups)if(!Number.isSafeInteger(g.rows.reduce((a,r)=>a+r.amount,0)))bad(g.line,"group total exceeds safe range");
+    }
+  }
+  return d;
+}
+export function topological(nodes,edges){
+  const remaining=new Map(nodes.map(x=>[x.id,0])),next=new Map(nodes.map(x=>[x.id,[]]));
+  for(const e of edges){remaining.set(e.to,remaining.get(e.to)+1);next.get(e.from).push(e.to)}
+  const ordered=[];const done=new Set();
+  while(ordered.length<nodes.length){
+    const n=nodes.find(x=>!done.has(x.id)&&remaining.get(x.id)===0);if(!n)throw new Error("board dependencies contain a cycle");
+    ordered.push(n);done.add(n.id);
+    for(const v of next.get(n.id))remaining.set(v,remaining.get(v)-1)
+  }return ordered;
+}
+// Fit glyphs conservatively so labels do not overflow their allocated space.
+function measured(s,size=13){return Array.from(s).reduce((a,c)=>a+(METRICS[c.codePointAt(0)]??(c.codePointAt(0)>0x2e80?1.05:.62)),0)*size*1.05}
+function fit(s,width,size=13){
+  if(measured(s,size)<=width)return s;
+  if(measured("…",size)>width)return "";
+  let out="";
+  for(const c of s){if(measured(out+c+"…",size)>width)break;out+=c;}
+  return out+"…";
+}
+function wrap(s,width,size=13,maxLines=4){
+  const words=s.split(/\s+/),out=[];let l="";
+  for(let w of words){
+    if(l&&measured(l+" "+w,size)>width){out.push(l);l=""}
+    while(w&&measured(w,size)>width){
+      let part="";
+      for(const c of w){if(part&&measured(part+c,size)>width)break;part+=c}
+      if(!part)break;
+      out.push(part);w=w.slice(part.length)
+    }
+    if(w)l+=(l?" ":"")+w;
+  }
+  if(l)out.push(l);
+  if(out.length>maxLines){out.length=maxLines;out[maxLines-1]=fit(out[maxLines-1]+"…",width,size)}
+  return out;
+}
+function badge(x,y,status,p){
+  const [label,color]=statuses[status],c=p[color];
+  // Unlike wrapped labels, a pill needs snug intrinsic sizing, not the
+  // conservative 5% width allowance. Account for the SVG letter spacing.
+  const padding=7,textX=18,textAdvance=measured(label,12)/1.05-Array.from(label).length*.12;
+  const w=textX+textAdvance+padding;
+  return {width:w,svg:rect(x,y,w,23,tint(c,"17",p.card),"none",6)+circle(x+padding+3,y+11.5,3,c)+text(x+textX,y+16.5,label,c,12,500)};
+}
+function avatar(x,y,agent,p){
+  const hues=["blue","purple","cyan","amber","green"],v=Array.from(agent).reduce((a,c)=>Math.imul(a^c.codePointAt(0),16777619)>>>0,2166136261);
+  const c=p[hues[v%hues.length]];
+  return rect(x,y,22,22,tint(c,"20",p.card),"none",7)+text(x+11,y+15,Array.from(agent)[0]?.toUpperCase()||"?",c,11,550,'text-anchor="middle"');
+}
+function svgRoot(w,h,p,body,title,opts={}){
+  const max=Number(opts.width||0);if(!Number.isFinite(max)||max<0||!Number.isInteger(max))throw new Error("width must be a nonnegative integer");const scale=max>0?Math.min(1,max/Math.max(w,h)):1;
+  const realW=Math.max(1,Math.floor(w*scale)),realH=Math.max(1,Math.floor(h*scale));
+  const bg=opts.transparent?"none":opts.bg||p.page;
+  if(bg!=="none"&&!/^#[0-9a-f]{3}([0-9a-f]{3})?([0-9a-f]{2})?$/i.test(bg)&&!/^transparent$/i.test(bg))throw new Error("custom design background must be a hex color or transparent");
+  return {width:realW,height:realH,svg:'<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="'+escape(title)+'" width="'+realW+'" height="'+realH+'" viewBox="0 0 '+w+' '+h+'" font-family="'+FONT+'"><title>'+escape(title)+'</title><defs><style>'+fontCSS+'text{font-variant-numeric:tabular-nums;letter-spacing:-0.12px}</style></defs>'+rect(0,0,w,h,bg)+body+'</svg>'};
+}
+function board(d,p,opts){
+  const on=k=>d.visible.has(k);
+  const index=new Map(d.steps.map((s,i)=>[s.id,i]));
+  const routed=on("connectors")?d.edges.map(e=>({...e,a:index.get(e.from),b:index.get(e.to)})).sort((a,b)=>a.a-b.a||a.b-b.b):[];
+  const ends=[];
+  for(const e of routed){
+    if(e.b===e.a+1){e.lane=0;continue}
+    let lane=ends.findIndex(end=>end<=e.a);if(lane<0)lane=ends.length;
+    ends[lane]=e.b;e.lane=lane+1;
+  }
+  if(ends.length>30)throw new Error("board is too wide with simultaneous dependencies; split it into smaller boards");
+  const rail=on("connectors")?ends.length*12+30:0;
+  const textDemand=Math.max(0,...d.steps.flatMap(s=>[on("labels")?measured(s.title,15):0,on("details")?measured(s.detail,13):0,on("agents")?measured(s.agent,12):0]));
+  const statusSpace=on("status")?110:18;
+  const width=Math.max(on("progress")?440:300,rail+statusSpace+Math.min(430,textDemand)+68);
+  const tx=26+rail,titleWidth=width-tx-statusSpace-18;
+  const header=on("title")||on("icons")||on("progress");
+  let y=header?(on("progress")?85:66):25;
+  const rows=d.steps.map(s=>{
+    const titleLines=on("labels")?wrap(s.title,titleWidth,15,3):[];
+    const detailLines=on("details")&&s.detail?wrap(s.detail,titleWidth,13,4):[];
+    const supporting=[on("agents")?s.agent:"",on("timings")?s.time:""].filter(Boolean).join(" · ");
+    const h=Math.max(32,12+titleLines.length*19+detailLines.length*17+(supporting?16:0));
+    const row={s,y,h,cy:y+17,titleLines,detailLines,supporting};y+=h+4;return row;
+  });
+  const meta=on("metadata")?d.meta:[];
+  let h=y+20+meta.length*26+(meta.length?18:0);
+  const agents=on("chips")?[...new Set(d.steps.map(s=>s.agent).filter(Boolean))]:[];
+  const chips=[];let cx=26,cy=h;
+  for(const a of agents){
+    const name=fit(a,136,13),cw=(on("avatars")?38:20)+measured(name,13);
+    if(cx+cw>width-26){cx=26;cy+=31}
+    chips.push({a,name,x:cx,y:cy,w:cw});cx+=cw+7;
+  }
+  if(chips.length)h=cy+46;
+  const passed=d.steps.filter(s=>s.status==="passed").length,percent=Math.round(passed/d.steps.length*100);
+  let body=on("frame")?rect(12,12,width-24,h-24,p.card,p.border,15):"";
+  if(on("highlights"))body+='<defs><linearGradient id="active-row"><stop offset="0" stop-color="'+tint(p.blue,"16",p.card)+'"/><stop offset="1" stop-color="'+p.surface+'"/></linearGradient></defs>';
+  const titleX=on("icons")?68:26;
+  if(on("icons"))body+=rect(26,26,30,30,tint(p.blue,"20",p.card),"none",9)+rect(35,35,12,12,p.blue,"none",3);
+  if(on("title"))body+=text(titleX,46,fit(d.title,width-titleX-(on("progress")?185:26),20),p.ink,20,550);
+  if(on("progress")){
+    body+=rect(width-172,34,100,7,p.track,"none",4)+rect(width-172,34,percent,7,p.green,"none",4)+text(width-26,42,percent+"%",p.muted,13,450,'text-anchor="end"');
+    body+=text(titleX,64,passed+" of "+d.steps.length+" complete",p.muted,12);
+  }
+  if(header&&on("dividers"))body+=line(26,y-10,width-26,y-10,p.border);
+  const rootX=38;
+  for(const e of routed){
+    const a=rows[e.a].cy,b=rows[e.b].cy,c=rootX+e.lane*12;
+    const stroke=on("status")?(d.steps[e.b].status==="blocked"?p.amber:d.steps[e.b].status==="failed"?p.red:p.line):p.line;
+    body+='<path d="M '+rootX+' '+a+' C '+rootX+' '+(a+10)+' '+c+' '+(a+9)+' '+c+' '+(a+16)+' L '+c+' '+(b-16)+' C '+c+' '+(b-6)+' '+rootX+' '+(b-8)+' '+rootX+' '+b+'" stroke="'+stroke+'" stroke-width="1.6" fill="none" stroke-linecap="round" opacity="0.88"><title>'+escape(e.from+" → "+e.to)+'</title></path>';
+  }
+  for(const row of rows){
+    const s=row.s,col=on("status")?p[statuses[s.status][1]]:p.blue;
+    if(on("highlights")&&s.status==="running")body+=rect(tx-8,row.y-1,width-tx-12,row.h,"url(#active-row)",tint(p.blue,"80",p.card),8);
+    if(on("connectors"))body+=circle(rootX,row.cy,4,col,p.card);
+    let ty=row.y+20;
+    for(const l of row.titleLines){body+=text(tx,ty,l,p.ink,15,500);ty+=19}
+    for(const l of row.detailLines){body+=text(tx,ty,l,p.muted,13);ty+=17}
+    if(row.supporting)body+=text(tx,ty,fit(row.supporting,titleWidth,12),p.muted,12);
+    if(on("status")){const b=badge(0,row.y+5,s.status,p);body+='<g transform="translate('+(width-26-b.width)+' 0)">'+b.svg+'</g>'}
+  }
+  let my=y+10;
+  if(meta.length&&on("dividers"))body+=line(26,my,width-26,my,p.border);
+  my+=23;
+  const ml=Math.min(152,Math.floor(width*.35));
+  for(const m of meta){body+=text(26,my,fit(m.label,ml-8,13),p.muted,13)+text(26+ml,my,fit(m.value,width-ml-52,14),p.ink,14,500);my+=26}
+  for(const c of chips){
+    body+=rect(c.x,c.y,c.w,26,p.surface,p.border,13);
+    if(on("avatars"))body+=avatar(c.x+2,c.y+2,c.a,p);
+    body+=text(c.x+(on("avatars")?30:10),c.y+17,c.name,p.ink,13,450);
+  }
+  return svgRoot(width,h,p,body,d.title,opts);
+}
+// Squarified, area-proportional treemap; deterministic order for equal values.
+export function squarify(items,x,y,w,h){
+  const sum=items.reduce((a,i)=>a+i.value,0);
+  if(!Number.isFinite(sum)||sum<=0)throw new Error("invalid tile sum");
+  const todo=items.map((i,j)=>({...i,order:j,area:i.value/sum*w*h})).sort((a,b)=>b.area-a.area||a.order-b.order);
+  const rects=[];
+  const worst=(row,side)=>{
+    const s=row.reduce((a,i)=>a+i.area,0),areas=row.map(i=>i.area),max=Math.max(...areas),min=Math.min(...areas);
+    return Math.max(side*side*max/(s*s),s*s/(side*side*min));
+  };
+  let row=[];
+  while(todo.length){
+    const side=Math.min(w,h);
+    if(side<1e-8){break}
+    if(!row.length||worst([...row,todo[0]],side)<=worst(row,side)){row.push(todo.shift());continue}
+    layout();
+  }if(row.length&&w>1e-8&&h>1e-8)layout();
+  return rects;
+  function layout(){
+    const area=row.reduce((a,i)=>a+i.area,0);
+    if(w>=h){const rw=Math.min(w,area/h);let cy=y;for(const i of row){const rh=i.area/rw;rects.push({...i,x,y:cy,w:rw,h:rh});cy+=rh}x+=rw;w-=rw}
+    else{const rh=Math.min(h,area/w);let cx=x;for(const i of row){const rw=i.area/rh;rects.push({...i,x:cx,y,w:rw,h:rh});cx+=rw}y+=rh;h-=rh}
+    row=[];
+  }
+}
+function treemap(d,p,opts){
+  const on=k=>d.visible.has(k),w=680,h=on("title")||on("total")?460:425,sum=d.items.reduce((a,i)=>a+i.value,0);
+  let body=on("frame")?rect(12,12,w-24,h-24,p.card,p.border,14):"";
+  if(on("title"))body+=text(28,42,fit(d.title,on("total")?480:w-56,20),p.ink,20,550);
+  if(on("total"))body+=text(w-30,42,formatValue(sum)+" total",p.muted,14,450,'text-anchor="end"');
+  const top=on("title")||on("total")?58:23;
+  const tiles=squarify(d.items,24,top,w-48,h-top-28);
+  for(const t of tiles){
+    const gap=Math.min(2,t.w/3,t.h/3),x=t.x+gap/2,y=t.y+gap/2,tw=t.w-gap,th=t.h-gap;
+    if(tw<=0||th<=0)continue;
+    const col=on("colors")?p[categories[t.kind.toLowerCase()]||"muted"]:p.muted,r=Math.min(6,tw/4,th/4);
+    const label=[on("labels")?t.title:"",on("values")?formatValue(t.value):"",on("categories")?t.kind:""].filter(Boolean).join(" · ");
+    body+='<g>'+ (label?'<title>'+escape(label)+'</title>':"");
+    if(on("tiles"))body+=rect(x,y,tw,th,on("colors")?tint(col,"20",p.card):p.surface,on("borders")?tint(col,"50",p.card):"none",r);
+    if(tw>42&&th>26){
+      let ty=y+18;
+      if(on("labels"))for(const l of wrap(t.title,tw-16,14,th>55?2:1)){body+=text(x+8,ty,l,on("colors")?col:p.ink,14,500);ty+=17}
+      const secondary=[on("values")?formatValue(t.value):"",on("categories")?t.kind:""].filter(Boolean).join(" · ");
+      if(secondary&&ty+2<y+th)body+=text(x+8,ty,fit(secondary,tw-16,12),p.muted,12,400);
+    }
+    body+='</g>';
+  }
+  return svgRoot(w,h,p,body,d.title,opts);
+}
+function fmtAmount(cents,total){const n=cents/100;return total.currency?new Intl.NumberFormat("en-US",{style:"currency",currency:total.currency,maximumFractionDigits:2,minimumFractionDigits:0}).format(n):new Intl.NumberFormat("en-US",{maximumFractionDigits:2}).format(n)}
+function table(d,p,opts){
+  const on=k=>d.visible.has(k);
+  const numericWidth=d.total?Math.max(150,...d.groups.flatMap(g=>[g.rows.reduce((a,r)=>a+r.amount,0),...g.rows.map(r=>r.amount)]).map(v=>fmtAmount(v,d.total).length*9+36)):150;
+  const w=Math.max(540,d.columns.length*numericWidth+56);
+  const start=on("title")?60:28;
+  let y=start+(on("headers")?28:0);
+  const h=y+d.groups.reduce((a,g)=>a+(g.name&&on("groups")?33:0)+(on("rows")?g.rows.length*36:0)+6,0)+25;
+  let b=on("frame")?rect(12,12,w-24,h-24,p.card,p.border,14):"";
+  if(on("title"))b+=text(28,42,fit(d.title,w-56,20),p.ink,20,550);
+  const left=28,cw=(w-56)/d.columns.length;
+  if(on("headers"))d.columns.forEach((c,i)=>{const numeric=d.total&&i===d.total.index;b+=text(left+i*cw+(numeric?cw-8:8),start+12,fit(c,cw-16,13),p.muted,13,450,numeric?'text-anchor="end"':"")});
+  for(const g of d.groups){
+    if(g.name&&on("groups")){
+      const color=on("colors")?p[statuses[g.status][1]]:p.muted,sum=d.total?g.rows.reduce((a,r)=>a+r.amount,0):0;
+      b+=rect(left,y,w-left*2,28,on("colors")?tint(color,"16",p.card):p.surface,"none",6);
+      if(on("colors"))b+=circle(left+12,y+14,3,color);
+      b+=text(left+(on("colors")?23:8),y+19,fit(g.name,cw*1.2,14),color,14,500);
+      if(on("counts"))b+=text(left+cw*1.35,y+19,String(g.rows.length),p.muted,13);
+      if(d.total&&on("totals"))b+=text(w-left-8,y+19,fmtAmount(sum,d.total),p.ink,14,500,'text-anchor="end"');
+      y+=33;
+    }
+    if(on("rows"))for(const row of g.rows){
+      row.cells.forEach((v,i)=>{
+        const x=left+i*cw+8;
+        if(d.total&&i===d.total.index)b+=text(x+cw-16,y+23,fmtAmount(row.amount,d.total),p.ink,15,450,'text-anchor="end"');
+        else if(on("avatars")&&d.avatar===d.columns[i]&&v)b+=avatar(x,y+6,v,p)+text(x+29,y+23,fit(v,cw-43,15),p.ink,15,400);
+        else b+=text(x,y+23,fit(v,cw-16,15),p.ink,15,400)
+      });
+      if(on("dividers"))b+=line(left,y+35,w-left,y+35,p.border,'opacity=".45"');
+      y+=36;
+    }
+    y+=6;
+  }
+  return svgRoot(w,h,p,b,d.title,opts);
+}
+export function renderDesign(source,mode,opts={}){
+  const d=parseDesign(source,mode);
+  if(opts.show)setVisibility(d,"show",opts.show,"CLI --show");
+  if(opts.hide)setVisibility(d,"hide",opts.hide,"CLI --hide");
+  const theme=opts.theme==="auto"||!opts.theme?d.theme:opts.theme;
+  const p=palettes[theme];if(!p)throw new Error("invalid theme "+theme);
+  return ({board,treemap,table}[mode])(d,p,opts);
+}
+export function findChrome(config={}){
+  const choices=[process.env.PUPPETEER_EXECUTABLE_PATH,config.executablePath,"/usr/bin/chromium","/usr/bin/chromium-browser","/usr/bin/google-chrome","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean);
+  return choices.find(c=>fs.existsSync(c));
+}
+function atomicOutput(file,data){
+  const folder=path.dirname(path.resolve(file));const tmp=fs.mkdtempSync(path.join(folder,".draw-output-"));
+  try{const p=path.join(tmp,path.basename(file));fs.writeFileSync(p,data);fs.renameSync(p,path.resolve(file));}
+  finally{fs.rmSync(tmp,{recursive:true,force:true})}
+}
+export function writeDesign(source,mode,opts,config={}){
+  const result=renderDesign(source,mode,opts);
+  const ext=path.extname(opts.out).toLowerCase();
+  fs.mkdirSync(path.dirname(opts.out),{recursive:true});
+  if(ext===".svg"){atomicOutput(opts.out,result.svg);return result}
+  if(![".png",".pdf"].includes(ext))throw new Error("unsupported output extension "+ext);
+  // Use Chromium directly, independent of Mermaid/npm. All DSL text is escaped SVG.
+  const chrome=findChrome(config);if(!chrome)throw new Error("Chrome not found; set PUPPETEER_EXECUTABLE_PATH");
+  const scale=Number(opts.scale||2);if(!Number.isInteger(scale)||scale<1||scale>4)throw new Error("scale must be 1–4");
+  if(result.width*result.height*scale*scale>80e6)throw new Error("image too large; use --width or smaller scale");
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"agent-draw-design-"));
+  try{
+    const html=path.join(tmp,"design.html"),out=path.join(tmp,"rendered"+ext);
+    const w=result.width,h=result.height;
+    fs.writeFileSync(html,'<!doctype html><meta charset="utf-8"><style>@page{size:'+w+'px '+h+'px;margin:0}html,body{margin:0;width:'+w+'px;height:'+h+'px;overflow:hidden;background:transparent}svg{display:block}</style>'+result.svg);
+    const cli=["--headless","--disable-gpu","--hide-scrollbars","--no-first-run","--no-default-browser-check","--disable-background-networking","--disable-dev-shm-usage","--virtual-time-budget=1000","--user-data-dir="+path.join(tmp,"chrome"),...(config.args||[]),"--window-size="+w+","+h];
+    if(ext===".png")cli.push("--force-device-scale-factor="+scale,"--default-background-color=00000000","--screenshot="+out);
+    else cli.push("--no-pdf-header-footer","--print-to-pdf="+out);
+    cli.push("file://"+html);
+    const r=spawnSync(chrome,cli,{encoding:"utf8",timeout:120000});
+    if(r.error||r.status!==0||!fs.existsSync(out))throw new Error("Chrome export failed: "+(r.error?.message||r.stderr||r.status));
+    // Chrome may enforce a minimum browser viewport width/height. Reject instead
+    // of silently producing wrong dimensions; SVG/PDF remain available.
+    const buf=fs.readFileSync(out);
+    if(ext===".png"){
+      if(buf.length<24||buf.toString("ascii",1,4)!=="PNG"||buf.readUInt32BE(16)!==w*scale||buf.readUInt32BE(20)!==h*scale)throw new Error("Chrome PNG viewport differed from expected size; export SVG or PDF");
+    }else if(buf.toString("ascii",0,5)!=="%PDF-")throw new Error("Chrome did not output a PDF");
+    atomicOutput(opts.out,buf);
+    return result;
+  }finally{fs.rmSync(tmp,{recursive:true,force:true})}
+}

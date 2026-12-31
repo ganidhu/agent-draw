@@ -1,0 +1,13 @@
+title: Viyana branch merge map
+direction: TB
+zone sources "Feature branches" [tone=muted] {
+  api "API refresh" [tone=info]
+  ui "New dashboard" [tone=info]
+}
+zone integration "Release preparation" [tone=accent] {
+  tests "Integration tests" [tone=warn]
+  release "Release candidate" [tone=good]
+}
+api -> tests
+ui -> tests
+tests -> release

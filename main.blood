@@ -1,0 +1,1200 @@
+namespace agent_draw
+
+/// Shape picks the Mermaid node outline for a draw node.
+@derive(Copy)
+enum Shape {
+    Box,
+    Rounded,
+    Stadium,
+    Diamond,
+    Cylinder,
+    Hexagon,
+    Circle,
+    Subroutine,
+}
+
+/// Arrow picks the style of a draw edge.
+@derive(Copy)
+enum Arrow {
+    Solid,
+    Dotted,
+    Thick,
+    Both,
+    Open,
+}
+
+/// Node is one box in a draw diagram.
+struct Node {
+    id: str,
+    label: str,
+    shape: Shape,
+    tone: str,
+    zone: str,
+    line: u64,
+}
+
+/// Zone is a labelled group of nodes.
+struct Zone {
+    id: str,
+    label: str,
+    tone: str,
+    line: u64,
+}
+
+/// Edge connects two nodes.
+struct Edge {
+    from: str,
+    to: str,
+    label: str,
+    arrow: Arrow,
+    line: u64,
+}
+
+/// Diagram is the parsed form of a draw DSL file.
+struct Diagram {
+    title: str,
+    dir: str,
+    theme: str,
+    nodes: Vec<Node>,
+    zones: Vec<Zone>,
+    edges: Vec<Edge>,
+}
+
+/// Compiled holds the Mermaid source and the effective color theme.
+struct Compiled {
+    mermaid: str,
+    theme: str,
+}
+
+/// SourceInput is the diagram text plus where it came from.
+struct SourceInput {
+    text: str,
+    path: str,
+}
+
+/// ToneColors is the three colors used for one node tone.
+struct ToneColors {
+    fill: str,
+    stroke: str,
+    text: str,
+}
+
+/// Action names each operation of the draw command.
+@derive(Copy)
+pub enum Action {
+    Render,
+}
+
+/// build constructs the draw App definition.
+pub fn build() -> blood_cli.App<Action> {
+    let app = blood_cli.App.new(blood_cli.Command {
+        name: "draw",
+        usage: "draw a diagram from Mermaid or the draw DSL and export it as an image",
+        usage_text: "draw [options] [SOURCE | FILE | -]",
+        description: "Draw a diagram from Mermaid or the draw DSL and export it as a png, svg, or pdf in one command. Run 'draw guide' for the DSL cheat sheet.",
+        action: .Some(Action.Render),
+        flags: [
+            .{ name: "output", aliases: ["o"], value: .String(""), usage: "write the image to `PATH` (.png, .svg, or .pdf)" },
+            .{ name: "theme", aliases: ["t"], value: .String("auto"), usage: "color theme: `dark`, `light`, or `auto`" },
+            .{ name: "scale", aliases: ["s"], value: .Uint64(2), usage: "pixel density for png export" },
+            .{ name: "width", aliases: ["w"], value: .Uint64(0), usage: "maximum diagram dimension in pixels (0 = auto)" },
+            .{ name: "tall", value: .Bool(false), usage: "force a taller top-to-bottom layout" },
+            .{ name: "transparent", value: .Bool(false), usage: "export a transparent png or svg background" },
+            .{ name: "bg", value: .String(""), usage: "override the background color" },
+            .{ name: "lang", aliases: ["l"], value: .String("auto"), usage: "input format: `auto`, `mermaid`, `draw`, `board`, `treemap`, or `table`" },
+            .{ name: "source", aliases: ["f"], value: .String(""), usage: "read the diagram from `FILE`" },
+            .{ name: "mermaid", value: .Bool(false), usage: "print the compiled Mermaid instead of rendering an image" },
+            .{ name: "guide", value: .Bool(false), usage: "print the draw DSL cheat sheet" },
+            .{ name: "show", value: .String(""), usage: "show native mode components (comma separated, all or none)" },
+            .{ name: "hide", value: .String(""), usage: "hide native mode components (comma separated)" },
+        ],
+    })
+    app.version = "0.1.0"
+    app
+}
+
+/// has_tone reports whether a tone name is one of the supported tones.
+fn known_tone(tone: str) -> bool {
+    tone == "accent" || tone == "good" || tone == "warn" || tone == "danger" || tone == "info" || tone == "muted"
+}
+
+/// parse_tone validates a tone attribute and normalizes a few friendly aliases.
+fn parse_tone(raw: str) -> Result<str, str> {
+    let t = lower_ascii(raw.trim())
+    if t.is_empty() || t == "default" || t == "none" { return .Ok("") }
+    if t == "accent" || t == "rust" || t == "orange" { return .Ok("accent") }
+    if t == "good" || t == "green" || t == "success" { return .Ok("good") }
+    if t == "warn" || t == "yellow" || t == "amber" { return .Ok("warn") }
+    if t == "danger" || t == "red" || t == "error" { return .Ok("danger") }
+    if t == "info" || t == "blue" { return .Ok("info") }
+    if t == "muted" || t == "gray" || t == "grey" { return .Ok("muted") }
+    .Err("unknown tone \"${raw.trim()}\"; use accent, good, warn, danger, info, or muted")
+}
+
+/// parse_shape validates a shape attribute.
+fn parse_shape(raw: str) -> Result<Shape, str> {
+    let s = lower_ascii(raw.trim())
+    if s == "box" || s == "rect" || s == "rectangle" { return .Ok(Shape.Box) }
+    if s == "rounded" || s == "round" { return .Ok(Shape.Rounded) }
+    if s == "stadium" || s == "pill" { return .Ok(Shape.Stadium) }
+    if s == "diamond" || s == "decision" { return .Ok(Shape.Diamond) }
+    if s == "cylinder" || s == "db" || s == "database" { return .Ok(Shape.Cylinder) }
+    if s == "hexagon" || s == "hex" { return .Ok(Shape.Hexagon) }
+    if s == "circle" { return .Ok(Shape.Circle) }
+    if s == "subroutine" || s == "sub" { return .Ok(Shape.Subroutine) }
+    .Err("unknown shape \"${raw.trim()}\"; use box, rounded, stadium, diamond, cylinder, hexagon, circle, or subroutine")
+}
+
+/// lower_ascii lowercases ASCII letters and leaves everything else alone.
+fn lower_ascii(s: str) -> str {
+    std.text.ascii_lower_str(s).clone()
+}
+
+/// valid_id reports whether a node id uses only letters, digits, and underscores.
+fn valid_id(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let alpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        let digit = b >= 48 && b <= 57
+        if i == 0 {
+            if !alpha { return false }
+        } else if !alpha && !digit {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// find_byte returns the first index of byte `needle` in `s`.
+fn find_byte(s: str, needle: u8) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == needle { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// find_byte_from returns the first index of byte `needle` at or after `from`.
+fn find_byte_from(s: str, needle: u8, from: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == needle { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// first_word splits off the first whitespace-delimited word.
+fn first_word(s: str) -> (str, str) {
+    let t = s.trim()
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 32 || b == 9 { break }
+        i += 1
+    }
+    let word = t[0..i].clone()
+    let rest = t[i..t.len()].trim().clone()
+    (word, rest)
+}
+
+/// strip_leading_colon removes an optional leading colon from a flag-like value.
+fn strip_leading_colon(s: str) -> str {
+    let t = s.trim()
+    if t.starts_with(":") { return t[1..t.len()].trim().clone() }
+    t.clone()
+}
+
+/// split_attrs separates a header from its trailing [key=value, ...] attributes.
+fn split_attrs(s: str) -> (str, str, bool) {
+    let t = s.trim()
+    if !t.ends_with("]") { return (t.clone(), "", true) }
+    let quote = false
+    let start: Option<u64> = .None
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 34 { quote = !quote }
+        if !quote && b == 91 { start = .Some(i) }
+        i += 1
+    }
+    if start is .Some(at) {
+        let head = t[0..at].trim().clone()
+        let attrs = t[at + 1..t.len() - 1].trim().clone()
+        return (head, attrs, true)
+    }
+    (t.clone(), "", false)
+}
+
+/// parse_node_spec parses "id \"Label\" [shape=box, tone=accent]" or "id: Label".
+fn parse_node_spec(s: str) -> Result<Node, str> {
+    let (head, attrs, attrs_ok) = split_attrs(s)
+    if !attrs_ok { return .Err("unbalanced [attributes] at the end of the line") }
+    let t = head.trim()
+    if t.is_empty() { return .Err("node needs an id") }
+    let (raw_id, after) = first_word(t)
+    let id = raw_id.clone()
+    let rest = after.clone()
+    let had_colon = false
+    let colon_in_id = find_byte(raw_id, 58)
+    if colon_in_id is .Some(at) {
+        had_colon = true
+        id = raw_id[0..at].clone()
+        let tail = raw_id[at + 1..raw_id.len()].trim()
+        if !tail.is_empty() {
+            let bridge = if rest.is_empty() { "" } else { " " }
+            rest = "${tail}${bridge}${rest}"
+        }
+    }
+    if !valid_id(id) { return .Err("invalid node id \"${id}\"; use letters, digits, and underscores, starting with a letter or underscore") }
+    let label = if rest.is_empty() {
+        id.clone()
+    } else if rest.starts_with("\"") {
+        if rest.len() < 2 || !rest.ends_with("\"") { return .Err("unterminated quoted label for node \"${id}\"") }
+        rest[1..rest.len() - 1].trim().clone()
+    } else if had_colon {
+        rest.trim().clone()
+    } else if rest.starts_with(":") {
+        rest[1..rest.len()].trim().clone()
+    } else {
+        return .Err("expected a label after node \"${id}\", like: ${id} \"Label\" or ${id}: Label")
+    }
+    let shape = Shape.Rounded
+    let tone = ""
+    if !attrs.is_empty() {
+        for part in attrs.split(",") {
+            let item = part.trim()
+            if item.is_empty() { continue }
+            let eq = find_byte(item, 61)
+            let .Some(at) = eq else { return .Err("attribute \"${item}\" must be key=value") }
+            let key = lower_ascii(item[0..at].trim())
+            let value = item[at + 1..item.len()].trim()
+            if key == "shape" {
+                match parse_shape(value) {
+                    .Ok(parsed) => { shape = parsed },
+                    .Err(message) => { return .Err(message) },
+                }
+            } else if key == "tone" {
+                match parse_tone(value) {
+                    .Ok(parsed) => { tone = parsed },
+                    .Err(message) => { return .Err(message) },
+                }
+            } else {
+                return .Err("unknown attribute \"${key}\"; use shape=... or tone=...")
+            }
+        }
+    }
+    .Ok(Node { id: id.clone(), label, shape, tone, zone: "", line: 0 })
+}
+
+/// detect_arrow returns the arrow separator and style used on an edge line.
+fn detect_arrow(line: str) -> Option<(str, Arrow)> {
+    if line.contains("<-->") { return .Some(("<-->", Arrow.Both)) }
+    if line.contains("<->") { return .Some(("<->", Arrow.Both)) }
+    if line.contains("-.->") { return .Some(("-.->", Arrow.Dotted)) }
+    if line.contains("==>") { return .Some(("==>", Arrow.Thick)) }
+    if line.contains("-->") { return .Some(("-->", Arrow.Solid)) }
+    if line.contains("->") { return .Some(("->", Arrow.Solid)) }
+    if line.contains("---") { return .Some(("---", Arrow.Open)) }
+    .None
+}
+
+/// is_edge_line reports whether a line starts with a node id followed by an arrow.
+fn is_edge_line(line: str) -> bool {
+    let t = line.trim()
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 32 || b == 9 || b == 45 || b == 60 || b == 61 || b == 46 { break }
+        i += 1
+    }
+    if i == 0 { return false }
+    let id = t[0..i]
+    if !valid_id(id) { return false }
+    let rest = t[i..t.len()].trim()
+    rest.starts_with("-") || rest.starts_with("<") || rest.starts_with("=")
+}
+
+/// parse_edge_line parses "a -> b -> c : label" into one edge per hop.
+fn parse_edge_line(line: str, line_no: u64) -> Result<Vec<Edge>, str> {
+    let body = line.clone()
+    let label = ""
+    let colon = find_byte(line, 58)
+    if colon is .Some(at) {
+        body = line[0..at].trim().clone()
+        label = line[at + 1..line.len()].trim().clone()
+        if label.len() >= 2 && label.starts_with("\"") && label.ends_with("\"") {
+            label = label[1..label.len() - 1].trim().clone()
+        }
+    }
+    let .Some(arrow_spec) = detect_arrow(body) else {
+        return .Err("expected an arrow (->, -.->, ==>, <->, or ---)")
+    }
+    let (sep, arrow) = arrow_spec
+    let parts = body.split(sep)
+    if parts.len() < 2 { return .Err("edge needs a node on each side of the arrow") }
+    let edges = Vec.new<Edge>()
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        let from = parts[i].trim()
+        let to = parts[i + 1].trim()
+        if !valid_id(from) { return .Err("invalid source node id \"${from}\"") }
+        if !valid_id(to) { return .Err("invalid target node id \"${to}\"") }
+        edges.push(Edge { from: from.clone(), to: to.clone(), label: label.clone(), arrow, line: line_no })
+        i += 1
+    }
+    .Ok(edges)
+}
+
+/// find_node reports whether a node id is already declared.
+fn find_node(diag: Diagram, id: str) -> bool {
+    for node in diag.nodes {
+        if node.id == id { return true }
+    }
+    false
+}
+
+/// find_zone reports whether a zone id is already declared.
+fn find_zone(diag: Diagram, id: str) -> bool {
+    for zone in diag.zones {
+        if zone.id == id { return true }
+    }
+    false
+}
+
+/// parse_draw parses the draw DSL into a Diagram.
+fn parse_draw(source: str) -> Result<Diagram, str> {
+    let diag = Diagram {
+        title: "",
+        dir: "LR",
+        theme: "dark",
+        nodes: Vec.new<Node>(),
+        zones: Vec.new<Zone>(),
+        edges: Vec.new<Edge>(),
+    }
+    let errors = Vec.new<str>()
+    let current_zone = ""
+    let line_no: u64 = 0
+    for raw in source.lines() {
+        line_no += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+
+        if line == "}" {
+            if current_zone.is_empty() {
+                errors.push("line ${line_no}: unexpected } with no open zone")
+            } else {
+                current_zone = ""
+            }
+            continue
+        }
+
+        if line.starts_with("title:") || line.starts_with("title ") || line == "title" {
+            if line == "title" {
+                diag.title = ""
+            } else if line.starts_with("title:") {
+                diag.title = line[6..line.len()].trim().clone()
+            } else {
+                diag.title = line[6..line.len()].trim().clone()
+            }
+            continue
+        }
+
+        let (word, rest) = first_word(line)
+
+        if word == "direction" || word == "dir" || word == "direction:" || word == "dir:" {
+            let value = lower_ascii(strip_leading_colon(rest).trim())
+            if value == "lr" || value == "rl" || value == "tb" || value == "td" || value == "bt" {
+                diag.dir = upper_ascii(value)
+            } else {
+                errors.push("line ${line_no}: unknown direction \"${rest}\"; use LR, RL, TB, or BT")
+            }
+            continue
+        }
+
+        if word == "theme" || word == "theme:" {
+            let value = lower_ascii(strip_leading_colon(rest).trim())
+            if value == "dark" || value == "light" {
+                diag.theme = value
+            } else {
+                errors.push("line ${line_no}: unknown theme \"${rest}\"; use dark or light")
+            }
+            continue
+        }
+
+        if word == "zone" {
+            if !current_zone.is_empty() {
+                errors.push("line ${line_no}: nested zones are not supported; close the current zone with } first")
+                continue
+            }
+            let header = rest.trim()
+            if !header.ends_with("{") {
+                errors.push("line ${line_no}: zone must end with {, like: zone core \"Core\" {")
+                continue
+            }
+            let inner = header[0..header.len() - 1].trim()
+            match parse_node_spec(inner) {
+                .Ok(spec) => {
+                    if find_zone(diag, spec.id) {
+                        errors.push("line ${line_no}: zone \"${spec.id}\" is already defined")
+                        continue
+                    }
+                    if find_node(diag, spec.id) {
+                        errors.push("line ${line_no}: zone id \"${spec.id}\" is already used by a node")
+                        continue
+                    }
+                    diag.zones.push(Zone { id: spec.id.clone(), label: spec.label.clone(), tone: spec.tone.clone(), line: line_no })
+                    current_zone = spec.id.clone()
+                },
+                .Err(message) => { errors.push("line ${line_no}: ${message}") },
+            }
+            continue
+        }
+
+        if is_edge_line(line) {
+            match parse_edge_line(line, line_no) {
+                .Ok(items) => {
+                    for edge in items { diag.edges.push(edge.clone()) }
+                },
+                .Err(message) => { errors.push("line ${line_no}: ${message}") },
+            }
+            continue
+        }
+
+        if word == "node" || word == "zone" {
+            if rest.is_empty() {
+                errors.push("line ${line_no}: node needs an id")
+                continue
+            }
+            match parse_node_spec(rest) {
+                .Ok(spec) => { add_node(mut diag, mut errors, move spec, line_no, current_zone) },
+                .Err(message) => { errors.push("line ${line_no}: ${message}") },
+            }
+            continue
+        }
+
+        match parse_node_spec(line) {
+            .Ok(spec) => { add_node(mut diag, mut errors, move spec, line_no, current_zone) },
+            .Err(message) => { errors.push("line ${line_no}: ${message}") },
+        }
+    }
+
+    if !current_zone.is_empty() {
+        errors.push("unclosed zone \"${current_zone}\"; add a closing }")
+    }
+
+    for edge in diag.edges {
+        if !find_node(diag, edge.from) {
+            errors.push("line ${edge.line}: edge references unknown node \"${edge.from}\"")
+        }
+        if !find_node(diag, edge.to) {
+            errors.push("line ${edge.line}: edge references unknown node \"${edge.to}\"")
+        }
+    }
+
+    if !errors.is_empty() {
+        return .Err(std.text.join(errors, "\n"))
+    }
+    .Ok(diag)
+}
+
+/// add_node registers a parsed node, rejecting duplicates and zone/node id collisions.
+fn add_node(mut diag: Diagram, mut errors: Vec<str>, move spec: Node, line_no: u64, zone: str) {
+    if find_node(diag, spec.id) {
+        errors.push("line ${line_no}: node \"${spec.id}\" is already defined")
+        return
+    }
+    if find_zone(diag, spec.id) {
+        errors.push("line ${line_no}: node id \"${spec.id}\" is already used by a zone")
+        return
+    }
+    spec.zone = zone.clone()
+    spec.line = line_no
+    diag.nodes.push(spec)
+}
+
+/// upper_ascii uppercases ASCII letters.
+fn upper_ascii(s: str) -> str {
+    std.text.ascii_upper_str(s).clone()
+}
+
+/// tone_colors returns the node colors for a tone in the chosen theme.
+/// Values follow affectUI's clean tokens: monochrome ink on hairline surfaces, with status tones on soft tints.
+fn tone_colors(tone: str, dark: bool) -> ToneColors {
+    if dark {
+        if tone == "accent" { return ToneColors { fill: "#e6e6e6", stroke: "#ffffff", text: "#161616" } }
+        if tone == "good" { return ToneColors { fill: "#1f2b23", stroke: "#365b43", text: "#e8e8e8" } }
+        if tone == "warn" { return ToneColors { fill: "#2c251c", stroke: "#705332", text: "#e8e8e8" } }
+        if tone == "danger" { return ToneColors { fill: "#2e2022", stroke: "#70464a", text: "#e8e8e8" } }
+        if tone == "info" { return ToneColors { fill: "#1d2936", stroke: "#395c7c", text: "#e8e8e8" } }
+        if tone == "muted" { return ToneColors { fill: "#212121", stroke: "#363636", text: "#a5a5a5" } }
+        return ToneColors { fill: "#0e0e0e", stroke: "#303030", text: "#f2f2f2" }
+    }
+    if tone == "accent" { return ToneColors { fill: "#1f1f1f", stroke: "#1f1f1f", text: "#fcfcfc" } }
+    if tone == "good" { return ToneColors { fill: "#edf6ef", stroke: "#9ec4aa", text: "#1f1f1f" } }
+    if tone == "warn" { return ToneColors { fill: "#faf3e9", stroke: "#d7b98d", text: "#1f1f1f" } }
+    if tone == "danger" { return ToneColors { fill: "#faeeed", stroke: "#d9aaaa", text: "#1f1f1f" } }
+    if tone == "info" { return ToneColors { fill: "#ecf4fb", stroke: "#a6c2df", text: "#1f1f1f" } }
+    if tone == "muted" { return ToneColors { fill: "#f0f0f0", stroke: "#d9d9d9", text: "#636363" } }
+    ToneColors { fill: "#ffffff", stroke: "#e6e6e6", text: "#1f1f1f" }
+}
+
+/// escape_node_label makes a label safe inside a Mermaid quoted node label.
+fn escape_node_label(label: str) -> str {
+    label.replace("\"", "#quot;")
+}
+
+/// escape_edge_label makes a label safe inside a Mermaid pipe edge label.
+fn escape_edge_label(label: str) -> str {
+    label.replace("|", "#124;")
+}
+
+/// node_mermaid renders one node declaration with its shape syntax.
+fn node_mermaid(node: Node) -> str {
+    let label = escape_node_label(node.label)
+    match node.shape {
+        Shape.Box => "${node.id}[\"${label}\"]",
+        Shape.Rounded => "${node.id}(\"${label}\")",
+        Shape.Stadium => "${node.id}([\"${label}\"])",
+        Shape.Diamond => "${node.id}{\"${label}\"}",
+        Shape.Cylinder => "${node.id}[(\"${label}\")]",
+        Shape.Hexagon => "${node.id}{{\"${label}\"}}",
+        Shape.Circle => "${node.id}((\"${label}\"))",
+        Shape.Subroutine => "${node.id}[[\"${label}\"]]",
+    }
+}
+
+/// arrow_mermaid returns the Mermaid arrow token for an edge style.
+fn arrow_mermaid(arrow: Arrow) -> str {
+    match arrow {
+        Arrow.Solid => "-->",
+        Arrow.Dotted => "-.->",
+        Arrow.Thick => "==>",
+        Arrow.Both => "<-->",
+        Arrow.Open => "---",
+    }
+}
+
+/// emit_mermaid turns a parsed Diagram into themed Mermaid flowchart source.
+fn emit_mermaid(diag: Diagram, theme: str) -> str {
+    let dark = theme == "dark"
+    let out: str = ""
+    if !diag.title.is_empty() {
+        out.push("---\n")
+        out.push("title: ${diag.title}\n")
+        out.push("---\n")
+    }
+    out.push("flowchart ${diag.dir}\n")
+
+    for node in diag.nodes {
+        if node.zone.is_empty() {
+            out.push("  ${node_mermaid(node)}\n")
+        }
+    }
+    for zone in diag.zones {
+        out.push("  subgraph ${zone.id}[\"${escape_node_label(zone.label)}\"]\n")
+        for node in diag.nodes {
+            if node.zone == zone.id {
+                out.push("    ${node_mermaid(node)}\n")
+            }
+        }
+        out.push("  end\n")
+    }
+    for edge in diag.edges {
+        let arrow = arrow_mermaid(edge.arrow)
+        if edge.label.is_empty() {
+            out.push("  ${edge.from} ${arrow} ${edge.to}\n")
+        } else {
+            out.push("  ${edge.from} ${arrow}|${escape_edge_label(edge.label)}| ${edge.to}\n")
+        }
+    }
+
+    let tones: Vec<str> = ["accent", "good", "warn", "danger", "info", "muted"]
+    for tone in tones {
+        let colors = tone_colors(tone, dark)
+        out.push("  classDef tone_${tone} fill:${colors.fill},stroke:${colors.stroke},color:${colors.text},stroke-width:1px;\n")
+    }
+    for tone in tones {
+        let ids = ""
+        for node in diag.nodes {
+            if node.tone == tone {
+                if !ids.is_empty() { ids.push(",") }
+                ids.push(node.id)
+            }
+        }
+        if !ids.is_empty() {
+            out.push("  class ${ids} tone_${tone};\n")
+        }
+    }
+
+    for zone in diag.zones {
+        let fill = if dark { "#121212" } else { "#f0f0f2" }
+        let stroke = if dark { "#292929" } else { "#e6e6e6" }
+        let text = if dark { "#a5a5a5" } else { "#636363" }
+        if !zone.tone.is_empty() {
+            let colors = tone_colors(zone.tone, dark)
+            stroke = colors.stroke.clone()
+            text = colors.stroke.clone()
+        }
+        out.push("  style ${zone.id} fill:${fill},stroke:${stroke},color:${text}\n")
+    }
+    out
+}
+
+/// compile_draw_with parses and emits a draw DSL file, optionally forcing a tall top-to-bottom layout.
+fn compile_draw_with(source: str, theme_flag: str, tall: bool) -> Result<Compiled, str> {
+    match parse_draw(source) {
+        .Err(message) => .Err(message),
+        .Ok(diag) => {
+            let theme = if theme_flag == "auto" || theme_flag.is_empty() { diag.theme.clone() } else { theme_flag.clone() }
+            if theme != "dark" && theme != "light" {
+                return .Err("unknown theme \"${theme}\"; use dark or light")
+            }
+            if tall { diag.dir = "TB" }
+            .Ok(Compiled { mermaid: emit_mermaid(diag, theme), theme })
+        },
+    }
+}
+
+/// tall_mermaid switches the first LR or RL flowchart declaration to TB.
+fn tall_mermaid(source: str) -> str {
+    let out: str = ""
+    let switched = false
+    for raw in source.lines() {
+        if !switched {
+            let line = raw.trim()
+            if line.starts_with("flowchart ") || line.starts_with("graph ") {
+                let (word, rest) = first_word(line)
+                let dir = lower_ascii(rest.trim())
+                if dir == "lr" || dir == "rl" {
+                    out.push("${word} TB\n")
+                    switched = true
+                    continue
+                }
+            }
+        }
+        out.push(raw)
+        out.push("\n")
+    }
+    out
+}
+
+/// is_mermaid_keyword reports whether a first word starts a Mermaid diagram.
+fn is_mermaid_keyword(word: str) -> bool {
+    if word == "flowchart" || word == "graph" || word == "sequenceDiagram" || word == "classDiagram" { return true }
+    if word == "stateDiagram" || word == "stateDiagram-v2" || word == "erDiagram" || word == "journey" { return true }
+    if word == "gantt" || word == "pie" || word == "quadrantChart" || word == "requirementDiagram" { return true }
+    if word == "gitGraph" || word == "mindmap" || word == "timeline" || word == "sankey-beta" { return true }
+    if word == "xychart-beta" || word == "block-beta" || word == "packet-beta" || word == "kanban" { return true }
+    if word == "architecture-beta" || word == "radar-beta" || word == "treemap-beta" { return true }
+    word.starts_with("C4")
+}
+
+/// detect_lang picks mermaid or draw from the flag, extension, or source.
+fn detect_lang(lang_flag: str, path: str, source: str) -> Result<str, str> {
+    if lang_flag != "auto" && !lang_flag.is_empty() {
+        if lang_flag == "mermaid" || lang_flag == "draw" || lang_flag == "board" || lang_flag == "treemap" || lang_flag == "table" { return .Ok(lang_flag.clone()) }
+        return .Err("unknown language \"${lang_flag}\"; use auto, mermaid, draw, board, treemap, or table")
+    }
+    if !path.is_empty() {
+        let ext = lower_ascii(extension(path))
+        if ext == "mmd" || ext == "mermaid" { return .Ok("mermaid") }
+        if ext == "draw" { return .Ok("draw") }
+        if ext == "board" || ext == "treemap" || ext == "table" { return .Ok(ext.clone()) }
+    }
+    for raw in source.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("%%") || line.starts_with("#") { continue }
+        if line.starts_with("---") { return .Ok("mermaid") }
+        if line.starts_with("board:") { return .Ok("board") }
+        if line.starts_with("treemap:") { return .Ok("treemap") }
+        if line.starts_with("table:") { return .Ok("table") }
+        let (word, _) = first_word(line)
+        if is_mermaid_keyword(word) { return .Ok("mermaid") }
+        return .Ok("draw")
+    }
+    .Ok("draw")
+}
+
+/// extension returns the lowercase file extension without the dot, or "".
+fn extension(path: str) -> str {
+    let slash: i64 = -1
+    let dot: i64 = -1
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 47 { slash = i.to_i64(); dot = -1 }
+        if b == 46 { dot = i.to_i64() }
+        i += 1
+    }
+    if dot < 0 || dot <= slash { return "" }
+    let raw = path[(dot + 1).to_u64()..path.len()].clone()
+    lower_ascii(raw)
+}
+
+/// default_output_for derives an output image path from an input path.
+fn default_output_for(path: str) -> str {
+    let slash: i64 = -1
+    let dot: i64 = -1
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 47 { slash = i.to_i64(); dot = -1 }
+        if b == 46 { dot = i.to_i64() }
+        i += 1
+    }
+    if dot >= 0 && dot > slash {
+        return "${path[0..dot.to_u64()]}.png"
+    }
+    "${path}.png"
+}
+
+/// path_exists reports whether a filesystem path exists.
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// looks_like_input_file reports whether an argument names a diagram file.
+fn looks_like_input_file(arg: str) -> bool needs { std.sys.Fs } {
+    if arg == "-" { return false }
+    if path_exists(arg) { return true }
+    let ext = extension(arg)
+    ext == "mmd" || ext == "mermaid" || ext == "draw" || ext == "board" || ext == "treemap" || ext == "table"
+}
+
+/// read_stdin reads all of standard input as UTF-8 text.
+fn read_stdin() -> Result<str, str> needs { std.sys.Stdio } {
+    let bytes = try { std.sys.Stdio.read_all_bytes(std.u64.MAX)? } catch {
+        std.sys.IoError { .. } => { return .Err("cannot read the diagram from stdin") },
+    }
+    try { .Ok(bytes.to_str()?) } catch {
+        std.Malformed { .. } => .Err("stdin is not valid UTF-8"),
+    }
+}
+
+/// read_file reads a UTF-8 diagram file.
+fn read_file(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .Err("cannot read ${path}"),
+        std.Malformed { .. } => .Err("${path} is not valid UTF-8"),
+    }
+}
+
+/// resolve_input picks the diagram text, its source path, and how it arrived.
+fn resolve_input(context: blood_cli.Context) -> Result<SourceInput, str> needs { std.sys.Fs, std.sys.Stdio } {
+    let source_flag = context.string("source")
+    if !source_flag.is_empty() {
+        match read_file(source_flag) {
+            .Ok(text) => { return .Ok(SourceInput { text, path: source_flag.clone() }) },
+            .Err(message) => { return .Err(message) },
+        }
+    }
+    let args = context.args()
+    let pos = args.view_of()
+    if pos.len() == 0 {
+        if std.sys.Stdio.is_tty(0) {
+            return .Err("no diagram given; pass a source string, a file, or pipe one via stdin (try: draw guide)")
+        }
+        match read_stdin() {
+            .Ok(text) => { return .Ok(SourceInput { text, path: "" }) },
+            .Err(message) => { return .Err(message) },
+        }
+    }
+    if pos.len() == 1 {
+        let arg = pos[0].clone()
+        if arg == "-" {
+            match read_stdin() {
+                .Ok(text) => { return .Ok(SourceInput { text, path: "" }) },
+                .Err(message) => { return .Err(message) },
+            }
+        }
+        if looks_like_input_file(arg) {
+            if !path_exists(arg) { return .Err("file not found: ${arg}") }
+            match read_file(arg) {
+                .Ok(text) => { return .Ok(SourceInput { text, path: arg.clone() }) },
+                .Err(message) => { return .Err(message) },
+            }
+        }
+        return .Ok(SourceInput { text: arg, path: "" })
+    }
+    let joined = ""
+    for i in 0..pos.len() {
+        if i > 0 { joined.push("\n") }
+        joined.push(pos[i].clone())
+    }
+    .Ok(SourceInput { text: joined, path: "" })
+}
+
+/// render_mermaid_path returns the absolute path to the Node renderer script.
+fn renderer_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("DRAW_RENDERER") is .Some(value) {
+        let trimmed = value.trim()
+        if !trimmed.is_empty() { return trimmed.clone() }
+    }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(home, ".local/share/agent-draw/render.mjs")
+}
+
+/// exit_ok reports whether a process exit status is success.
+fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+/// render_image runs the Node renderer to produce the image.
+fn render_image(
+    input_path: str,
+    out: str,
+    theme: str,
+    scale: u64,
+    width: u64,
+    transparent: bool,
+    bg: str,
+    show: str,
+    hide: str,
+) -> Result<(), str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let renderer = renderer_path()
+    if !path_exists(renderer) {
+        return .Err("renderer not found at ${renderer}; run install.sh in the agent-draw project or set DRAW_RENDERER")
+    }
+    let argv: Vec<str> = [
+        "node",
+        renderer.clone(),
+        "--input",
+        input_path.clone(),
+        "--out",
+        out.clone(),
+        "--theme",
+        theme.clone(),
+        "--scale",
+        "${scale}",
+        "--width",
+        "${width}",
+    ]
+    if transparent { argv.push("--transparent") }
+    if !bg.is_empty() {
+        argv.push("--bg")
+        argv.push(bg.clone())
+    }
+    if !show.is_empty() { argv.push("--show"); argv.push(show.clone()) }
+    if !hide.is_empty() { argv.push("--hide"); argv.push(hide.clone()) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let output = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => { return .Err("could not start the renderer; is node installed and on PATH?") },
+    }
+    if !exit_ok(output.status) {
+        let detail = output.stderr.trim()
+        if !detail.is_empty() { return .Err(detail.clone()) }
+        let stdout = output.stdout.trim()
+        if !stdout.is_empty() { return .Err(stdout.clone()) }
+        return .Err("mermaid renderer failed")
+    }
+    let note = output.stderr.trim()
+    if !note.is_empty() { std.sys.Stdio.eprintln(note) }
+    .Ok(())
+}
+
+/// remove_file deletes a best-effort temporary file and reports whether it worked.
+fn remove_file(path: str) -> bool needs { std.sys.Fs } {
+    let removed = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    removed
+}
+
+/// write_text writes a temporary Mermaid file.
+fn write_text(path: str, text: str) -> Result<(), str> needs { std.sys.Fs } {
+    try { std.sys.write_text(path, text)?; .Ok(()) } catch {
+        std.sys.IoError { .. } => .Err("cannot write temporary file ${path}"),
+    }
+}
+
+/// render builds the Mermaid source and exports the requested image.
+priv fn render(context: blood_cli.Context) needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { blood_cli.ExitError } {
+    let args_now = context.args()
+    let pos_now = args_now.view_of()
+    if context.bool("guide") || (pos_now.len() == 1 && pos_now[0] == "guide" && !context.is_set("source")) {
+        write(guide_text())?
+        return
+    }
+    let lang_flag = context.string("lang")
+    let theme_flag = lower_ascii(context.string("theme").trim())
+
+    let input = match resolve_input(context) {
+        .Ok(value) => value,
+        .Err(message) => { fail blood_cli.ExitError { message: "draw: ${message}" } },
+    }
+
+    let lang = match detect_lang(lang_flag, input.path, input.text) {
+        .Ok(value) => value,
+        .Err(message) => { fail blood_cli.ExitError { message: "draw: ${message}" } },
+    }
+
+    let tall = context.bool("tall")
+    let custom = lang == "board" || lang == "treemap" || lang == "table"
+    if !custom && (!context.string("show").is_empty() || !context.string("hide").is_empty()) {
+        fail blood_cli.ExitError { message: "draw: --show and --hide require board, treemap or table mode" }
+    }
+    let compiled = if custom {
+        if theme_flag != "auto" && !theme_flag.is_empty() && theme_flag != "dark" && theme_flag != "light" {
+            fail blood_cli.ExitError { message: "draw: unknown theme \"${theme_flag}\"; use dark or light" }
+        }
+        Compiled { mermaid: input.text.clone(), theme: theme_flag.clone() }
+    } else if lang == "mermaid" {
+        let theme = if theme_flag == "auto" || theme_flag.is_empty() { "dark" } else { theme_flag.clone() }
+        if theme != "dark" && theme != "light" {
+            fail blood_cli.ExitError { message: "draw: unknown theme \"${theme}\"; use dark or light" }
+        }
+        let source = if tall { tall_mermaid(input.text) } else { input.text.clone() }
+        Compiled { mermaid: source, theme }
+    } else {
+        match compile_draw_with(input.text, theme_flag, tall) {
+            .Ok(value) => value,
+            .Err(message) => { fail blood_cli.ExitError { message: "draw: ${message}" } },
+        }
+    }
+
+    if context.bool("mermaid") {
+        if custom { fail blood_cli.ExitError { message: "draw: board, treemap and table render directly to SVG, not Mermaid" } }
+        let text = compiled.mermaid.clone()
+        if !text.ends_with("\n") { text.push("\n") }
+        write(text)?
+        return
+    }
+
+    let out = context.string("output")
+    if out.is_empty() {
+        if !input.path.is_empty() {
+            out = default_output_for(input.path)
+        } else {
+            out = "diagram.png"
+        }
+    }
+    let out_ext = extension(out)
+    if out_ext.is_empty() {
+        out = "${out}.png"
+    } else if out_ext != "png" && out_ext != "svg" && out_ext != "pdf" {
+        fail blood_cli.ExitError { message: "draw: unsupported output extension .${out_ext}; use .png, .svg, or .pdf" }
+    }
+
+    let pid = std.sys.Process.pid()
+    let stamp = std.sys.Clock.now()
+    let input_ext = if custom { lang.clone() } else { "mmd" }
+    let temp = "/tmp/agent-draw-${pid}-${stamp}.${input_ext}"
+    if write_text(temp, compiled.mermaid) is .Err(message) {
+        fail blood_cli.ExitError { message: "draw: ${message}" }
+    }
+    let result = render_image(
+        temp,
+        out,
+        compiled.theme,
+        context.uint64("scale"),
+        context.uint64("width"),
+        context.bool("transparent"),
+        context.string("bg"),
+        context.string("show"),
+        context.string("hide"),
+    )
+    let _ = remove_file(temp)
+    if result is .Err(message) {
+        fail blood_cli.ExitError { message }
+    }
+    write("${out}\n")?
+}
+
+/// guide returns the compact DSL cheat sheet.
+pub fn guide_text() -> str {
+    r#"draw - diagrams for agents, exported as images in one command
+
+Usage:
+  draw "flowchart LR; A --> B" -o flow.png
+  draw diagram.mmd -o diagram.png
+  draw architecture.draw -o architecture.svg
+  cat spec.draw | draw -o spec.png
+
+Mermaid:
+  Any Mermaid diagram works as-is and is auto-detected by its first keyword
+  (flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram, gantt, ...).
+
+Draw DSL (compact system maps):
+  title: Sync pipeline
+  direction: LR          # LR, RL, TB, BT
+  theme: dark            # dark by default; light available
+
+  zone edge "Edge" [tone=muted] {
+    cdn "CDN"
+    web "Web app" [tone=accent]
+  }
+
+  node api "API" [tone=info]
+  db "Postgres" [shape=cylinder, tone=good]
+
+  web -> api : HTTPS
+  api -> db
+  web -.-> cdn
+
+Board mode (workflow card):
+  board: Release
+  show: status, agents
+  step ui | Update UI | status=passed | agent=Codex
+  step agent | Integrate agent | status=running | agent=Claude
+  step merge | Merge changes | status=blocked
+  ui -> merge
+  agent -> merge
+  meta: Priority | Urgent
+
+Treemap mode (proportional tiles):
+  treemap: Context usage
+  item: Chat | 30.9k | kind=chat
+  item: Tool definitions | 14.8k | kind=tools
+
+Table mode (grouped rows and real totals):
+  table: Invoices
+  columns: Customer | Owner | Amount
+  avatar: Owner
+  total: Amount | USD
+  group: Overdue | blocked
+  row: Harbor Foods | Priya | 1250
+
+Shapes: box, rounded, stadium, diamond, cylinder, hexagon, circle, subroutine
+Tones:  accent, good, warn, danger, info, muted
+Arrows: -> solid, -.-> dotted, ==> thick, <-> both, --- open
+
+Layout: prefer tall diagrams. Use `direction: TB` (or `--tall`) instead of a
+wide LR strip; draw prints a hint when an export is wider than 2:1.
+
+Options:
+  -o, --output PATH     image to write (.png, .svg, .pdf)
+                        default: <input>.png, or diagram.png
+  -t, --theme T         dark, light, or auto (default auto)
+  -s, --scale N         png pixel density (default 2)
+  -w, --width N         maximum diagram dimension in pixels (0 = auto)
+  --tall                force a taller top-to-bottom layout (TB)
+  --transparent         transparent background
+  --show LIST           opt in to native components (comma-separated; all or none)
+  --hide LIST           remove native components (comma-separated)
+  --bg COLOR            override background color
+  -l, --lang L          auto, mermaid, draw, board, treemap, table
+  -f, --source FILE     read from file (or pass it positionally)
+  --mermaid             print compiled Mermaid and exit
+  guide                 show this guide
+"#
+}
+
+/// perform runs one action.
+priv fn perform(action: Action, context: blood_cli.Context) needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { blood_cli.ExitError } {
+    match action {
+        Action.Render => render(context)?,
+    }
+}
+
+/// write writes text to standard output and turns an I/O error into an ExitError.
+fn write(text: str) needs { std.sys.Stdio } fails { blood_cli.ExitError } {
+    try { std.sys.Stdio.write_out(text)? } catch {
+        std.sys.IoError { .. } => { fail blood_cli.ExitError { message: "draw: cannot write to standard output" } },
+    }
+}
+
+/// main runs the app with the process arguments and environment and returns the exit code.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let report = blood_cli.run(build(), std.os.args(), std.sys.Env.vars()) { action, context => try perform(action, context) }
+    if !report.stderr.is_empty() { std.sys.Stdio.eprintln(report.stderr.trim_end()) }
+    if (try write(report.stdout)) is .Err(error) { return error.code }
+    report.code
+}
+
+test "draw dsl compiles to themed mermaid" {
+    let source = r#"title: Sync pipeline
+direction: TB
+zone edge "Edge" [tone=muted] {
+  web "Web app" [shape=rounded, tone=rust]
+  cdn "CDN" [tone=muted]
+}
+api: API
+db "Postgres" [shape=cylinder, tone=green]
+web -> api : HTTPS
+api --> db
+web -.-> cdn
+"#
+    let compiled = match compile_draw_with(source, "auto", false) {
+        .Ok(value) => value,
+        .Err(_) => { assert false; Compiled { mermaid: "", theme: "" } },
+    }
+    assert compiled.theme == "dark"
+    assert compiled.mermaid.contains("title: Sync pipeline")
+    assert compiled.mermaid.contains("flowchart TB")
+    assert compiled.mermaid.contains("subgraph edge[\"Edge\"]")
+    assert compiled.mermaid.contains("web(\"Web app\")")
+    assert compiled.mermaid.contains("api(\"API\")")
+    assert compiled.mermaid.contains("db[(\"Postgres\")]")
+    assert compiled.mermaid.contains("web -->|HTTPS| api")
+    assert compiled.mermaid.contains("web -.-> cdn")
+    assert compiled.mermaid.contains("class web tone_accent;")
+    assert compiled.mermaid.contains("class db tone_good;")
+}
+
+test "chained edges and labels" {
+    let source = "a \"A\"\nb \"B\"\nc \"C\"\na -> b -> c : step\n"
+    let compiled = match compile_draw_with(source, "auto", false) {
+        .Ok(value) => value,
+        .Err(_) => { assert false; Compiled { mermaid: "", theme: "" } },
+    }
+    assert compiled.mermaid.contains("a -->|step| b")
+    assert compiled.mermaid.contains("b -->|step| c")
+}
+
+test "light theme and friendly tone aliases" {
+    let source = "theme: light\na \"A\" [tone=blue]\nb: B\na ==> b\n"
+    let compiled = match compile_draw_with(source, "auto", false) {
+        .Ok(value) => value,
+        .Err(_) => { assert false; Compiled { mermaid: "", theme: "" } },
+    }
+    assert compiled.theme == "light"
+    assert compiled.mermaid.contains("classDef tone_info fill:#ecf4fb,stroke:#a6c2df,color:#1f1f1f,stroke-width:1px")
+    assert compiled.mermaid.contains("a ==> b")
+}
+
+test "dsl errors include line numbers" {
+    let source = "api \"API\"\napi -> missing\n"
+    let result = parse_draw(source)
+    match result {
+        .Err(message) => {
+            assert message.contains("line 2")
+            assert message.contains("unknown node \"missing\"")
+        },
+        .Ok(_) => assert false,
+    }
+}
+
+test "language detection and extensions" {
+    assert detect_lang("auto", "", "flowchart LR\nA --> B") == .Ok("mermaid")
+    assert detect_lang("auto", "", "title: x\nnode a\n") == .Ok("draw")
+    assert detect_lang("auto", "/tmp/a.mmd", "") == .Ok("mermaid")
+    assert detect_lang("auto", "/tmp/a.draw", "") == .Ok("draw")
+    assert detect_lang("auto", "", "board: Release") == .Ok("board")
+    assert detect_lang("auto", "/tmp/a.board", "") == .Ok("board")
+    assert detect_lang("auto", "/tmp/a.treemap", "") == .Ok("treemap")
+    assert detect_lang("auto", "", "table: Invoices") == .Ok("table")
+    assert extension("/tmp/a.draw") == "draw"
+    assert extension("/tmp/dir.name/a") == ""
+    assert default_output_for("/tmp/arch.draw") == "/tmp/arch.png"
+    assert default_output_for("/tmp/Makefile") == "/tmp/Makefile.png"
+}
+
+test "tall layout overrides direction" {
+    let source = "direction: LR\na \"A\"\nb \"B\"\na -> b\n"
+    let compiled = match compile_draw_with(source, "auto", true) {
+        .Ok(value) => value,
+        .Err(_) => { assert false; Compiled { mermaid: "", theme: "" } },
+    }
+    assert compiled.mermaid.contains("flowchart TB")
+    let mermaid = tall_mermaid("flowchart LR\n  A --> B\n")
+    assert mermaid.contains("flowchart TB")
+    assert !mermaid.contains("flowchart LR")
+}

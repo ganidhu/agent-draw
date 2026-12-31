@@ -1,0 +1,12 @@
+treemap: Context window
+theme: dark
+item: System prompt | 3.5k | kind=system
+item: Tool definitions | 14.8k | kind=tools
+item: Project | 9.4k | kind=project
+item: Chat | 30.9k | kind=chat
+item: Stripe | 11.8k | kind=files
+item: Search result | 15.6k | kind=result
+item: Checkout.ts | 8.2k | kind=file
+item: Payment.ts | 17.6k | kind=file
+item: Test run · 20× | 22.4k | kind=result
+item: Receipt.tsx | 23.8k | kind=file
