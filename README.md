@@ -4,7 +4,7 @@ A Blood CLI for agents that turns Mermaid or the compact **draw DSL** into an ex
 
 - Accepts any Mermaid diagram as-is.
 - Adds a terse DSL for system maps: zones, nodes, shapes, tones, and typed arrows.
-- Includes seven native SVG design modes: workflow boards, proportional treemaps, grouped tables, delegation maps, agent trees, Kanban boards and resource grids. No Mermaid dependency for native modes.
+- Includes eight native SVG design modes: workflow boards, proportional treemaps, grouped tables, delegation maps, agent trees, Kanban boards, resource grids and checklists. No Mermaid dependency for native modes.
 - Exports `.png`, `.svg`, or `.pdf` with light/dark themes using compact card layouts, subtle borders, high-contrast typography, restrained status tints, and blue connectors. Original Mermaid input stays supported.
 - `draw guide` prints the cheat sheet, `draw --mermaid` prints the compiled Mermaid.
 
@@ -28,12 +28,14 @@ If `-o` is omitted, the output is written next to the input file with a `.png` e
 | `-t, --theme T` | `dark`, `light`, or `auto` (DSL `theme`, default `dark` for every mode) |
 | `-s, --scale N` | PNG pixel density (default `2`) |
 | `-w, --width N` | Maximum diagram dimension in pixels (`0` = auto) |
-| `--tall` | Force a taller top-to-bottom layout (DSL: `TB`; Mermaid: switches LR/RL flowcharts to TB) |
+| `--tall` | Force top-to-bottom layout |
+| `--wide` | Keep an intentionally wide Mermaid/draw flowchart |
+| `--padding N` | Flowchart side padding, 0–200 logical pixels (default 32) |
 | `--transparent` | Transparent background |
 | `--show LIST` | Enable named native-mode components (comma-separated; all or none) |
 | `--hide LIST` | Disable named native-mode components after other visibility choices |
 | `--bg COLOR` | Override background color |
-| `-l, --lang L` | `auto`, `mermaid`, `draw`, `board`, `treemap`, `table`, `delegation`, `tree`, `kanban`, or `resources` |
+| `-l, --lang L` | `auto`, `mermaid`, `draw`, `board`, `treemap`, `table`, `delegation`, `tree`, `kanban`, `resources`, or `checklist` |
 | `-f, --source FILE` | Read the diagram from a file |
 | `--mermaid` | Print compiled Mermaid instead of rendering (draw/Mermaid only) |
 | `--guide` | Print the DSL cheat sheet |
@@ -95,6 +97,7 @@ can then add just what is needed. Multiple directives apply in order. CLI
 | Tree | title, frame, labels, connectors | icons, status, details, progress, colors |
 | Kanban | title, frame, headers, rows | counts, status, details, icons, colors |
 | Resources | title, frame, headers, items, labels | icons, details, colors, counts |
+| Checklist | title, frame, rows, icons | status, details, progress, dividers, colors |
 
 All default components can also be hidden. Agent chip avatars require chips;
 counts/totals appear inside group headers; tile colours appear on tiles.
@@ -232,13 +235,19 @@ item: Slack | icon=S | color=#70cbb7
 
 Every new layout supports `show:`/`hide:` and dark/light themes. Use `color=#RRGGBB` on nodes, columns/groups, or items with `--show colors`. Text and attributes are validated and escaped.
 
+### Task checklists (`.checklist`)
+```
+checklist: Release tasks
+task: Final review | status=passed
+task: Verify installers | status=running
+task: Publish release | status=blocked | detail=Await approval
+task: Update docs | status=idle
+```
+`draw examples/tasks.checklist --show details,progress -o tasks.png`. Check marks, running indicators, blocked marks and empty boxes communicate state without a timeline. Counts are based on tasks marked passed.
+
 ## Layout guidance
 
-Prefer tall, portrait-leaning diagrams. Wide strips are hard to read in chat and docs.
-
-- Write `direction: TB` in the DSL, or pass `--tall`, instead of `LR` for multi-step flows.
-- `draw` measures the exported image and prints a hint when the result is wider than `2:1`, suggesting `direction: TB` or `--tall`.
-- `--tall` also switches plain Mermaid `flowchart LR` / `graph LR` sources to `TB`.
+Flowcharts default to at most a 1.8:1 canvas ratio. The CLI measures the rendered content and tries top-to-bottom when a left-to-right graph is too wide. If it still runs wide, it preserves space around the graph and suggests splitting it. Flowcharts get 32 logical pixels of extra side padding by default (customize via `--padding N`). Use `--wide` for a deliberately wide graph, `--tall` to force a top-to-bottom graph. Other native chart layouts retain their natural proportions.
 
 ## Design language
 
@@ -274,7 +283,9 @@ If you already have a checkout, run `./install.sh` inside it.
 Use `./install.sh --native-only` to skip Mermaid dependencies.
 Run `$HOME/.local/bin/draw guide` if that directory is not on PATH.
 
-Update the managed checkout with:
+For prebuilt installs, run `draw update` to fetch and verify the latest stable GitHub release, then replace the local binary and renderer. It preserves native-only installation mode. The 0.1 release must be upgraded using the prebuilt install command once to gain this command.
+
+Update a source checkout with:
 
 ```sh
 git -C "$HOME/.local/share/agent-draw-src" pull --ff-only && "$HOME/.local/share/agent-draw-src/install.sh"

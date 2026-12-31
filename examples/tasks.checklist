@@ -1,0 +1,7 @@
+checklist: Viyana release checklist
+show: details, progress
+task: Review design | status=passed
+task: Build native binaries | status=passed
+task: Verify installers | status=running | detail=Check both platforms
+task: Finish documentation | status=blocked | detail=Await review
+task: Publish release | status=idle

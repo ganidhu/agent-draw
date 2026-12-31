@@ -99,9 +99,11 @@ pub fn build() -> blood_cli.App<Action> {
             .{ name: "scale", aliases: ["s"], value: .Uint64(2), usage: "pixel density for png export" },
             .{ name: "width", aliases: ["w"], value: .Uint64(0), usage: "maximum diagram dimension in pixels (0 = auto)" },
             .{ name: "tall", value: .Bool(false), usage: "force a taller top-to-bottom layout" },
+            .{ name: "wide", value: .Bool(false), usage: "keep an intentionally wide flowchart" },
+            .{ name: "padding", value: .Uint64(32), usage: "flowchart horizontal padding in pixels (0–200)" },
             .{ name: "transparent", value: .Bool(false), usage: "export a transparent png or svg background" },
             .{ name: "bg", value: .String(""), usage: "override the background color" },
-            .{ name: "lang", aliases: ["l"], value: .String("auto"), usage: "input format: auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources" },
+            .{ name: "lang", aliases: ["l"], value: .String("auto"), usage: "input format: auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, checklist" },
             .{ name: "source", aliases: ["f"], value: .String(""), usage: "read the diagram from `FILE`" },
             .{ name: "mermaid", value: .Bool(false), usage: "print the compiled Mermaid instead of rendering an image" },
             .{ name: "guide", value: .Bool(false), usage: "print the draw DSL cheat sheet" },
@@ -109,7 +111,7 @@ pub fn build() -> blood_cli.App<Action> {
             .{ name: "hide", value: .String(""), usage: "hide native mode components (comma separated)" },
         ],
     })
-    app.version = "0.1.0"
+    app.version = "0.2.0"
     app
 }
 
@@ -695,14 +697,14 @@ fn is_mermaid_keyword(word: str) -> bool {
 }
 
 fn native_mode(lang: str) -> bool {
-    lang == "board" || lang == "treemap" || lang == "table" || lang == "delegation" || lang == "tree" || lang == "kanban" || lang == "resources"
+    lang == "board" || lang == "treemap" || lang == "table" || lang == "delegation" || lang == "tree" || lang == "kanban" || lang == "resources" || lang == "checklist"
 }
 
 /// detect_lang picks mermaid or draw from the flag, extension, or source.
 fn detect_lang(lang_flag: str, path: str, source: str) -> Result<str, str> {
     if lang_flag != "auto" && !lang_flag.is_empty() {
         if lang_flag == "mermaid" || lang_flag == "draw" || native_mode(lang_flag) { return .Ok(lang_flag.clone()) }
-        return .Err("unknown language \"${lang_flag}\"; use auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, or resources")
+        return .Err("unknown language \"${lang_flag}\"; use auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, or checklist")
     }
     if !path.is_empty() {
         let ext = lower_ascii(extension(path))
@@ -721,6 +723,7 @@ fn detect_lang(lang_flag: str, path: str, source: str) -> Result<str, str> {
         if line.starts_with("tree:") { return .Ok("tree") }
         if line.starts_with("kanban:") { return .Ok("kanban") }
         if line.starts_with("resources:") { return .Ok("resources") }
+        if line.starts_with("checklist:") { return .Ok("checklist") }
         let (word, _) = first_word(line)
         if is_mermaid_keyword(word) { return .Ok("mermaid") }
         return .Ok("draw")
@@ -856,7 +859,7 @@ fn exit_ok(status: std.sys.Exit) -> bool {
 }
 
 /// render_image runs the Node renderer to produce the image.
-fn render_image(
+priv fn render_image(
     input_path: str,
     out: str,
     theme: str,
@@ -866,6 +869,8 @@ fn render_image(
     bg: str,
     show: str,
     hide: str,
+    wide: bool,
+    padding: u64,
 ) -> Result<(), str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let renderer = renderer_path()
     if !path_exists(renderer) {
@@ -886,6 +891,9 @@ fn render_image(
         "${width}",
     ]
     if transparent { argv.push("--transparent") }
+    if wide { argv.push("--wide") }
+    argv.push("--padding")
+    argv.push("${padding}")
     if !bg.is_empty() {
         argv.push("--bg")
         argv.push(bg.clone())
@@ -931,6 +939,21 @@ priv fn render(context: blood_cli.Context) needs { std.sys.Env, std.sys.Stdio, s
         write(guide_text())?
         return
     }
+    if pos_now.len() == 1 && pos_now[0] == "update" && !context.is_set("source") {
+        let renderer = renderer_path()
+        let cmd = std.sys.argv_command(["node", renderer, "--update", "0.2.0"])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        let output = try { std.sys.Process.run_status(cmd)? } catch {
+            std.sys.IoError { .. } => { fail blood_cli.ExitError { message: "draw: cannot launch updater; install Node.js first" } },
+        }
+        if !output.stdout.is_empty() { write(output.stdout)? }
+        if !exit_ok(output.status) {
+            fail blood_cli.ExitError { message: output.stderr.trim() }
+        }
+        if !output.stderr.is_empty() { std.sys.Stdio.eprintln(output.stderr.trim()) }
+        return
+    }
     let lang_flag = context.string("lang")
     let theme_flag = lower_ascii(context.string("theme").trim())
 
@@ -945,6 +968,7 @@ priv fn render(context: blood_cli.Context) needs { std.sys.Env, std.sys.Stdio, s
     }
 
     let tall = context.bool("tall")
+    if tall && context.bool("wide") { fail blood_cli.ExitError { message: "draw: use either --tall or --wide, not both" } }
     let custom = native_mode(lang)
     if !custom && (!context.string("show").is_empty() || !context.string("hide").is_empty()) {
         fail blood_cli.ExitError { message: "draw: --show and --hide require a native layout mode" }
@@ -1008,6 +1032,8 @@ priv fn render(context: blood_cli.Context) needs { std.sys.Env, std.sys.Stdio, s
         context.string("bg"),
         context.string("show"),
         context.string("hide"),
+        context.bool("wide"),
+        context.uint64("padding"),
     )
     let _ = remove_file(temp)
     if result is .Err(message) {
@@ -1097,6 +1123,12 @@ Resources (grouped grids):
   group: Memory
   item: Decisions
 
+Checklist (independent tasks):
+  checklist: Release tasks
+  task: Final review | status=passed
+  task: Verify export | status=running
+  task: Publish | status=blocked | detail=Await approval
+
 Shapes: box, rounded, stadium, diamond, cylinder, hexagon, circle, subroutine
 Tones:  accent, good, warn, danger, info, muted
 Arrows: -> solid, -.-> dotted, ==> thick, <-> both, --- open
@@ -1111,14 +1143,17 @@ Options:
   -s, --scale N         png pixel density (default 2)
   -w, --width N         maximum diagram dimension in pixels (0 = auto)
   --tall                force a taller top-to-bottom layout (TB)
+  --wide                retain intentional landscape flowcharts
+  --padding N           extra horizontal flowchart padding (default 32)
   --transparent         transparent background
   --show LIST           opt in to native components (comma-separated; all or none)
   --hide LIST           remove native components (comma-separated)
   --bg COLOR            override background color
-  -l, --lang L          auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources
+  -l, --lang L          auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, checklist
   -f, --source FILE     read from file (or pass it positionally)
   --mermaid             print compiled Mermaid and exit
   guide                 show this guide
+  update                install the latest checksum-verified release
 "#
 }
 
@@ -1221,6 +1256,7 @@ test "language detection and extensions" {
     assert detect_lang("auto", "", "kanban: Release") == .Ok("kanban")
     assert detect_lang("auto", "", "kanban\n  section Done") == .Ok("mermaid")
     assert detect_lang("auto", "/tmp/a.resources", "") == .Ok("resources")
+    assert detect_lang("auto", "", "checklist: Tasks") == .Ok("checklist")
     assert extension("/tmp/a.draw") == "draw"
     assert extension("/tmp/dir.name/a") == ""
     assert default_output_for("/tmp/arch.draw") == "/tmp/arch.png"

@@ -4,7 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { findChrome, writeDesign, fontCSS } from "./design.mjs";
+import { findChrome, writeDesign, writeSvgExport, fontCSS } from "./design.mjs";
+
+import { isFlowchart, portraitAlternative, flowBounds, paddedBounds, resizeFlowSvg, layoutScore, MAX_ASPECT } from "./flow-layout.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -32,6 +34,8 @@ function parseArgs(argv) {
       case "--show": opts.show = next(); break;
       case "--hide": opts.hide = next(); break;
       case "--transparent": opts.transparent = true; break;
+      case "--wide": opts.wide = true; break;
+      case "--padding": opts.padding = Number(next()); break;
       default: fail(`draw: unexpected renderer option ${flag}`);
     }
   }
@@ -40,9 +44,13 @@ function parseArgs(argv) {
   return opts;
 }
 
+if(process.argv[2]==="--update"){
+  try{const {updateCLI}=await import("./update.mjs");await updateCLI(process.argv[3])}catch(error){fail("draw update: "+error.message)}
+  process.exit(0);
+}
 const opts = parseArgs(process.argv.slice(2));
 const inputExt = path.extname(opts.input).slice(1).toLowerCase();
-const custom = ["board", "treemap", "table", "delegation", "tree", "kanban", "resources"].includes(inputExt);
+const custom = ["board", "treemap", "table", "delegation", "tree", "kanban", "resources", "checklist"].includes(inputExt);
 const theme = opts.theme === "light" ? "light" : "dark";
 const config = path.join(here, `config-${theme}.json`);
 const puppeteer = path.join(here, "puppeteer-config.json");
@@ -80,26 +88,45 @@ const background = opts.transparent
   ? "transparent"
   : opts.bg || (theme === "light" ? "#f5f5f6" : "#141414");
 
-const args = [
-  "-i", opts.input,
-  "-o", opts.out,
-  "-c", resolvedTheme,
-  "-p", resolvedPuppeteer,
-  "-t", "base",
-  "-s", opts.scale,
-  "-b", background,
-  "--no-font-embed",
-  "-q",
-];
-if (opts.width && opts.width !== "0") args.push("--size", opts.width);
-
-const result = spawnSync(mmdc, args, { encoding: "utf8" });
-if (result.error) fail(`draw: could not start mermaid renderer: ${result.error.message}`);
-if (result.status !== 0) {
-  const detail = (result.stderr || result.stdout || "").trim();
-  fail(detail ? `draw: mermaid failed to render:\n${detail}` : "draw: mermaid failed to render");
+function renderMermaid(input,out,dimension=true){
+  const args=["-i",input,"-o",out,"-c",resolvedTheme,"-p",resolvedPuppeteer,"-t","base","-s",opts.scale,"-b",background,"--no-font-embed","-q"];
+  if(dimension&&opts.width&&opts.width!=="0")args.push("--size",opts.width);
+  const result=spawnSync(mmdc,args,{encoding:"utf8",timeout:120000});
+  if(result.error)throw new Error("could not start Mermaid renderer: "+result.error.message);
+  if(result.status!==0)throw new Error("Mermaid failed to render:\n"+(result.stderr||result.stdout||"").trim());
+  if(!fs.existsSync(out))throw new Error("Mermaid finished without an output image");
 }
-if (!fs.existsSync(opts.out)) fail("draw: mermaid finished but wrote no output image");
+const source=fs.readFileSync(opts.input,"utf8");
+if(isFlowchart(source)){
+  try{
+    const first=path.join(browserTemp,"first.svg");
+    renderMermaid(opts.input,first,false);
+    let svg=fs.readFileSync(first,"utf8"),bounds=flowBounds(svg);
+    const pad=opts.padding??32;
+    const natural=paddedBounds(bounds,{wide:true,padding:pad});
+    if(!opts.wide&&natural.w/natural.h>MAX_ASPECT){
+      const alt=portraitAlternative(source);
+      if(alt){
+        const alternate=path.join(browserTemp,"portrait.mmd"),image=path.join(browserTemp,"portrait.svg");
+        fs.writeFileSync(alternate,alt);
+        try{
+          renderMermaid(alternate,image,false);
+          const candidate=fs.readFileSync(image,"utf8"),other=flowBounds(candidate);
+          const naturalOther=paddedBounds(other,{wide:true,padding:pad});
+          if(layoutScore(naturalOther)<layoutScore(natural)){
+            svg=candidate;bounds=other;
+            process.stderr.write("hint: switched wide flowchart to top-to-bottom for readability; use --wide for intentional landscape.\n");
+          }
+        }catch(error){process.stderr.write("hint: portrait alternative unavailable; applying balanced canvas padding.\n")}
+      }
+    }
+    const result=resizeFlowSvg(svg,{...opts,padding:pad,background});
+    if(!opts.wide&&bounds.w/bounds.h>MAX_ASPECT)process.stderr.write("hint: consider splitting wide branches into separate diagrams; minimum height preserved.\n");
+    writeSvgExport(result,opts,browserConfig);
+  }catch(error){fail("draw: "+error.message)}
+  process.exit(0);
+}
+try{renderMermaid(opts.input,opts.out)}catch(error){fail("draw: "+error.message)}
 
 function imageSize(file) {
   const ext = path.extname(file).toLowerCase();

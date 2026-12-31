@@ -60,6 +60,7 @@ function normalizeType(source,mode){
 }
 // The data is always parsed and validated. Visibility changes presentation only.
 const components={
+  checklist:{defaults:["title","frame","rows","icons"],all:["title","frame","rows","icons","status","details","progress","dividers","colors"]},
   delegation:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","avatars","icons","status","details","progress","colors"]},
   tree:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","icons","status","details","progress","colors"]},
   kanban:{defaults:["title","frame","headers","rows"],all:["title","frame","headers","rows","counts","status","details","icons","colors"]},
@@ -79,7 +80,7 @@ function setVisibility(d,operation,list,line){
     operation==="show"?d.visible.add(name):d.visible.delete(name);
   }
 }
-const extraModes=new Set(["delegation","tree","kanban","resources"]);
+const extraModes=new Set(["delegation","tree","kanban","resources","checklist"]);
 function layoutAttrs(fields,n,allowed){
   const at=attributes(fields,n,allowed);
   for(const [key,v] of Object.entries(at))required(v,n,key);
@@ -89,6 +90,12 @@ function layoutAttrs(fields,n,allowed){
   return {...at,progress:at.progress===undefined?null:Number(at.progress)};
 }
 function layoutLine(d,s,key,rest,n){
+  if(d.type==="checklist"){
+    if(key!=="task"&&key!=="item")bad(n,"use task: Label | status=passed");
+    if(d.items.length>=120)bad(n,"max 120 tasks");
+    const [label,...fields]=parts(rest),at=layoutAttrs(fields,n,["status","detail","color"]);
+    d.items.push({label:required(label,n,"task label"),...at,status:at.status||"idle"});return;
+  }
   if(d.type==="tree"||d.type==="delegation"){
     const m=s.match(/^(node|owner|agent)\s+(.+)$/);
     if(m){
@@ -131,6 +138,7 @@ function layoutLine(d,s,key,rest,n){
   bad(n,"unexpected "+d.type+" directive");
 }
 function validateLayout(d){
+  if(d.type==="checklist"){if(!d.items.length)throw new Error("checklist requires tasks");return}
   if(d.type==="kanban"||d.type==="resources"){
     if(!d.lanes.length)throw new Error(d.type+" requires groups");
     return;
@@ -320,10 +328,12 @@ function board(d,p,opts){
   const rail=on("connectors")?ends.length*12+30:0;
   const textDemand=Math.max(0,...d.steps.flatMap(s=>[on("labels")?measured(s.title,15):0,on("details")?measured(s.detail,13):0,on("agents")?measured(s.agent,12):0]));
   const statusSpace=on("status")?110:18;
-  const width=Math.max(on("progress")?440:300,rail+statusSpace+Math.min(430,textDemand)+68);
+  const headingWidth=on("title")?Math.min(600,measured(d.title,20))+(on("progress")?220:56)+(on("icons")?42:0):0;
+  const width=Math.max(on("progress")?440:300,rail+statusSpace+Math.min(430,textDemand)+68,headingWidth);
   const tx=26+rail,titleWidth=width-tx-statusSpace-18;
   const header=on("title")||on("icons")||on("progress");
-  let y=header?(on("progress")?85:66):25;
+  const headingLines=on("title")?wrap(d.title,width-(on("icons")?68:26)-(on("progress")?185:26),20,4):[];
+  let y=header?(on("progress")?85:66)+Math.max(0,headingLines.length-1)*24:25;
   const rows=d.steps.map(s=>{
     const titleLines=on("labels")?wrap(s.title,titleWidth,15,3):[];
     const detailLines=on("details")&&s.detail?wrap(s.detail,titleWidth,13,4):[];
@@ -346,10 +356,10 @@ function board(d,p,opts){
   if(on("highlights"))body+='<defs><linearGradient id="active-row"><stop offset="0" stop-color="'+tint(p.blue,"16",p.card)+'"/><stop offset="1" stop-color="'+p.surface+'"/></linearGradient></defs>';
   const titleX=on("icons")?68:26;
   if(on("icons"))body+=rect(26,26,30,30,tint(p.blue,"20",p.card),"none",9)+rect(35,35,12,12,p.blue,"none",3);
-  if(on("title"))body+=text(titleX,46,fit(d.title,width-titleX-(on("progress")?185:26),20),p.ink,20,550);
+  if(on("title"))headingLines.forEach((l,i)=>{body+=text(titleX,46+i*24,l,p.ink,20,550)});
   if(on("progress")){
     body+=rect(width-172,34,100,7,p.track,"none",4)+rect(width-172,34,percent,7,p.green,"none",4)+text(width-26,42,percent+"%",p.muted,13,450,'text-anchor="end"');
-    body+=text(titleX,64,passed+" of "+d.steps.length+" complete",p.muted,12);
+    body+=text(titleX,64+Math.max(0,headingLines.length-1)*24,passed+" of "+d.steps.length+" complete",p.muted,12);
   }
   if(header&&on("dividers"))body+=line(26,y-10,width-26,y-10,p.border);
   const rootX=38;
@@ -488,6 +498,39 @@ function contrastInk(hex){
 function miniIcon(x,y,label,p,color=p.muted){
   const initials=fit(label||"•",22,11);
   return rect(x,y,28,28,tint(color,"18",p.card),tint(color,"45",p.card),7)+text(x+14,y+18,initials,color,11,650,'text-anchor="middle"');
+}
+function checklist(d,p,opts){
+  const on=k=>d.visible.has(k),iconSpace=on("icons")?34:0,statusSpace=on("status")?112:0;
+  const content=Math.max(200,...d.items.map(t=>Math.max(measured(t.label,15),on("details")?measured(t.detail||"",13):0)));
+  const w=Math.ceil(Math.max(320,Math.min(640,content+iconSpace+statusSpace+60),on("title")?Math.min(640,measured(d.title,20)+64):0));
+  const width=w-60-iconSpace-statusSpace,heading=on("title")?wrap(d.title,w-52,20,4):[];
+  const header=heading.length?34+heading.length*24:24;
+  let y=header+(on("progress")?21:0),body="";
+  const complete=d.items.filter(t=>t.status==="passed").length;
+  if(on("title"))heading.forEach((l,i)=>{body+=text(26,40+i*24,l,p.ink,20,550)});
+  if(on("progress")){
+    const ratio=complete/d.items.length;
+    body+=rect(26,header-3,w-140,5,p.track,"none",3)+rect(26,header-3,(w-140)*ratio,5,p.green,"none",3)+text(w-26,header+4,complete+"/"+d.items.length,p.muted,12,450,'text-anchor="end"');
+  }
+  if(on("rows"))for(const task of d.items){
+    const col=layoutColor(d,task,p,p[statuses[task.status][1]]);
+    const labels=wrap(task.label,width,15,4),details=on("details")&&task.detail?wrap(task.detail,width,13,4):[];
+    const h=Math.max(38,14+labels.length*19+details.length*16),cy=y+18;
+    if(on("icons")){
+      const filled=task.status==="passed";
+      body+=rect(27,cy-10,21,21,filled?col:p.surface,filled?col:tint(col,"90",p.card),6);
+      if(task.status!=="idle")body+=statusMark(37.5,cy+.5,task.status,filled?contrastInk(col):col,.95);
+    }
+    let ty=y+23;const tx=27+iconSpace;
+    for(const l of labels){body+=text(tx,ty,l,p.ink,15,450);ty+=19}
+    for(const l of details){body+=text(tx,ty,l,p.muted,13,400);ty+=16}
+    if(on("status")){const b=badge(0,y+6,task.status,p);body+='<g transform="translate('+(w-26-b.width)+' 0)">'+b.svg+'</g>'}
+    if(on("dividers"))body+=line(26,y+h,w-26,y+h,p.border);
+    y+=h;
+  }
+  const height=Math.max(90,y+26);
+  if(on("frame"))body=rect(12,12,w-24,height-24,p.card,p.border,14)+body;
+  return svgRoot(w,height,p,body,d.title,opts);
 }
 function layoutColor(d,entry,p,fallback=p.muted){
   if(!d.visible.has("colors"))return fallback;
@@ -641,7 +684,7 @@ export function renderDesign(source,mode,opts={}){
   if(opts.hide)setVisibility(d,"hide",opts.hide,"CLI --hide");
   const theme=opts.theme==="auto"||!opts.theme?d.theme:opts.theme;
   const p=palettes[theme];if(!p)throw new Error("invalid theme "+theme);
-  return ({board,treemap,table,delegation,tree,kanban,resources}[mode])(d,p,opts);
+  return ({board,treemap,table,delegation,tree,kanban,resources,checklist}[mode])(d,p,opts);
 }
 export function findChrome(config={}){
   const choices=[process.env.PUPPETEER_EXECUTABLE_PATH,config.executablePath,"/usr/bin/chromium","/usr/bin/chromium-browser","/usr/bin/google-chrome","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean);
@@ -653,7 +696,9 @@ function atomicOutput(file,data){
   finally{fs.rmSync(tmp,{recursive:true,force:true})}
 }
 export function writeDesign(source,mode,opts,config={}){
-  const result=renderDesign(source,mode,opts);
+  return writeSvgExport(renderDesign(source,mode,opts),opts,config);
+}
+export function writeSvgExport(result,opts,config={}){
   const ext=path.extname(opts.out).toLowerCase();
   fs.mkdirSync(path.dirname(opts.out),{recursive:true});
   if(ext===".svg"){atomicOutput(opts.out,result.svg);return result}
