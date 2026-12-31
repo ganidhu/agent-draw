@@ -111,7 +111,7 @@ pub fn build() -> blood_cli.App<Action> {
             .{ name: "hide", value: .String(""), usage: "hide native mode components (comma separated)" },
         ],
     })
-    app.version = "0.2.0"
+    app.version = "0.2.1"
     app
 }
 
@@ -528,7 +528,7 @@ fn upper_ascii(s: str) -> str {
 /// Values follow affectUI's clean tokens: monochrome ink on hairline surfaces, with status tones on soft tints.
 fn tone_colors(tone: str, dark: bool) -> ToneColors {
     if dark {
-        if tone == "accent" { return ToneColors { fill: "#e6e6e6", stroke: "#ffffff", text: "#161616" } }
+        if tone == "accent" { return ToneColors { fill: "#262626", stroke: "#666666", text: "#f2f2f2" } }
         if tone == "good" { return ToneColors { fill: "#1f2b23", stroke: "#365b43", text: "#e8e8e8" } }
         if tone == "warn" { return ToneColors { fill: "#2c251c", stroke: "#705332", text: "#e8e8e8" } }
         if tone == "danger" { return ToneColors { fill: "#2e2022", stroke: "#70464a", text: "#e8e8e8" } }
@@ -536,7 +536,7 @@ fn tone_colors(tone: str, dark: bool) -> ToneColors {
         if tone == "muted" { return ToneColors { fill: "#212121", stroke: "#363636", text: "#a5a5a5" } }
         return ToneColors { fill: "#0e0e0e", stroke: "#303030", text: "#f2f2f2" }
     }
-    if tone == "accent" { return ToneColors { fill: "#1f1f1f", stroke: "#1f1f1f", text: "#fcfcfc" } }
+    if tone == "accent" { return ToneColors { fill: "#f1f1ef", stroke: "#a8a8a3", text: "#212127" } }
     if tone == "good" { return ToneColors { fill: "#edf6ef", stroke: "#9ec4aa", text: "#1f1f1f" } }
     if tone == "warn" { return ToneColors { fill: "#faf3e9", stroke: "#d7b98d", text: "#1f1f1f" } }
     if tone == "danger" { return ToneColors { fill: "#faeeed", stroke: "#d9aaaa", text: "#1f1f1f" } }
@@ -941,7 +941,7 @@ priv fn render(context: blood_cli.Context) needs { std.sys.Env, std.sys.Stdio, s
     }
     if pos_now.len() == 1 && pos_now[0] == "update" && !context.is_set("source") {
         let renderer = renderer_path()
-        let cmd = std.sys.argv_command(["node", renderer, "--update", "0.2.0"])
+        let cmd = std.sys.argv_command(["node", renderer, "--update", "0.2.1"])
         cmd.stdout = .Capture
         cmd.stderr = .Capture
         let output = try { std.sys.Process.run_status(cmd)? } catch {

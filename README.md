@@ -247,7 +247,7 @@ task: Update docs | status=idle
 
 ## Layout guidance
 
-Flowcharts default to at most a 1.8:1 canvas ratio. The CLI measures the rendered content and tries top-to-bottom when a left-to-right graph is too wide. If it still runs wide, it preserves space around the graph and suggests splitting it. Flowcharts get 32 logical pixels of extra side padding by default (customize via `--padding N`). Use `--wide` for a deliberately wide graph, `--tall` to force a top-to-bottom graph. Other native chart layouts retain their natural proportions.
+Flowcharts default to at most a 1.8:1 canvas ratio. The CLI preserves your chosen direction. Simple rounded-box DAGs in the draw DSL use a direct SVG layout with spaced ranks and aligned cards. Complex diagrams retain Mermaid compatibility. Extremely wide flows get balanced canvas spacing and a suggestion to split branches or add padding. Flowcharts get 32 logical pixels of extra side padding by default (customize via `--padding N`). Use `--wide` to remove the canvas ratio cap, or `--tall` to explicitly switch to a top-to-bottom graph. Other native chart layouts retain their natural proportions.
 
 ## Design language
 
@@ -255,7 +255,7 @@ The visual system follows affectUI's clean style:
 
 - **Light**: #f5f5f6 canvas, white cards, #212127 ink, #e3e3e7 hairlines
 - **Dark**: #141414 canvas, #0e0e0e cards, #f2f2f2 ink, #303030 hairlines
-- **Accent**: primary chip, dark fill with light text in light mode, light fill with dark text in dark mode
+- **Accent**: charcoal with subtle border in dark mode, soft neutral fill in light mode
 - **Status tones**: affectUI soft tints (info blue, success green, warning amber, danger red, muted gray)
 - **Type**: bundled Inter variable font (SIL OFL), regular/medium weights, measured label widths, tabular numbers and readable supporting text. The font is embedded directly in native SVGs; other scripts fall back to system fonts.
 - **Shape**: rounded node cards, 1px hairs, soft card shadow, 10px zone corners
@@ -277,7 +277,7 @@ git clone --depth 1 https://github.com/ganidhu/agent-draw.git "$HOME/.local/shar
 Requires Git, Blood, Node 20+ and npm. Use your existing Chrome/Chromium
 for PNG/PDF and Mermaid; the installer does not download another browser.
 Set `PUPPETEER_EXECUTABLE_PATH` if it is not in a standard location.
-Native SVG output needs no browser or npm dependencies.
+Native SVG output needs no browser or npm dependencies, including supported simple horizontal draw DAGs. Complex Mermaid diagrams still require npm and Chrome.
 
 If you already have a checkout, run `./install.sh` inside it.
 Use `./install.sh --native-only` to skip Mermaid dependencies.

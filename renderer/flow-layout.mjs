@@ -15,6 +15,11 @@ function flowDeclaration(source){
   return null;
 }
 export const isFlowchart=source=>flowDeclaration(source)!==null;
+export function balancedHorizontalSpacing(source,bounds){
+  const d=flowDeclaration(source);
+  if(!d||!["LR","RL"].includes(d.direction)||bounds.w/bounds.h<=MAX_ASPECT)return null;
+  return {nodeSpacing:Math.min(160,Math.max(54,Math.ceil(34+(bounds.w/MAX_ASPECT-bounds.h)/2))),rankSpacing:24};
+}
 export function portraitAlternative(source){
   const d=flowDeclaration(source);
   if(!d||!["LR","RL"].includes(d.direction))return null;
@@ -49,5 +54,6 @@ export function resizeFlowSvg(svg,opts={}){
   root=attr(root,"viewBox",[p.x,p.y,p.w,p.h].join(" "));
   const bg=opts.background;
   const fill=bg&&bg!=="transparent"&&/^(?:#[0-9a-f]{3,8}|[a-z]+)$/i.test(bg)?'<rect x="'+p.x+'" y="'+p.y+'" width="'+p.w+'" height="'+p.h+'" fill="'+bg+'"/>':"";
-  return {svg:svg.replace(b.root,root+fill),width,height,padded:p};
+  const adjusted=svg.replace(/<marker\b[^>]*id=["'][^"']*point(?:Start|End)[^"']*["'][^>]*>/g,marker=>marker.replace(/markerWidth="([\d.]+)"/,(_,n)=>'markerWidth="'+(Number(n)*.76)+'"').replace(/markerHeight="([\d.]+)"/,(_,n)=>'markerHeight="'+(Number(n)*.76)+'"'));
+  return {svg:adjusted.replace(b.root,root+fill),width,height,padded:p};
 }

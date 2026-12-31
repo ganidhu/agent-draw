@@ -678,6 +678,98 @@ function resources(d,p,opts){
   return svgRoot(w,y+10,p,b,d.title,opts);
 }
 
+// The CLI emits a small, deterministic subset of Mermaid for simple draw DAGs.
+// Render that subset directly for balanced, aligned cards; unsupported Mermaid
+// syntax always falls through to the full Mermaid renderer.
+export function parseSimpleHorizontalFlow(source){
+  const nodes=[],edges=[],colors=new Map(),classes=new Map();
+  let title="",direction="",front=false;
+  for(const raw of source.split(/\r?\n/)){
+    const str=raw.trim();if(!str)continue;
+    if(str==="---"){front=!front;continue}
+    if(front){const t=str.match(/^title:\s*(.+)$/);if(!t)return null;title=t[1];continue}
+    const dir=str.match(/^flowchart\s+(LR|RL)$/);
+    if(dir){if(direction)return null;direction=dir[1];continue}
+    if(!direction)return null;
+    const node=str.match(/^([A-Za-z][\w-]*)\("([^"<>]*)"\)$/);
+    if(node){if(nodes.some(n=>n.id===node[1]))return null;nodes.push({id:node[1],label:node[2].replaceAll("#quot;",'"')});continue}
+    const edge=str.match(/^([A-Za-z][\w-]*)\s+(-->|-\.->)(?:\|([^|<>]*)\|)?\s+([A-Za-z][\w-]*)$/);
+    if(edge){edges.push({from:edge[1],to:edge[4],dotted:edge[2]==="-.->",label:(edge[3]||"").replaceAll("#124;","|")});continue}
+    const def=str.match(/^classDef (tone_\w+) fill:(#[\da-f]{6}),stroke:(#[\da-f]{6}),color:(#[\da-f]{6}),stroke-width:1px;$/i);
+    if(def){colors.set(def[1],{card:def[2],border:def[3],ink:def[4]});continue}
+    const cl=str.match(/^class ([A-Za-z][\w,-]*) (tone_\w+);$/);
+    if(cl){for(const id of cl[1].split(","))classes.set(id,cl[2]);continue}
+    return null;
+  }
+  if(front||!direction||nodes.length<2||nodes.length>30||!edges.length||edges.length>60||!colors.size)return null;
+  const index=new Map(nodes.map(n=>[n.id,n])),pairs=new Set();
+  if([...classes].some(([id,tone])=>!index.has(id)||!colors.has(tone)))return null;
+  if(nodes.some(n=>!n.label||measured(n.label,14)>230)||edges.some(e=>!index.has(e.from)||!index.has(e.to)||e.from===e.to||pairs.has(e.from+"->"+e.to)||!pairs.add(e.from+"->"+e.to)))return null;
+  let ordered;
+  try{ordered=topological(nodes,edges)}catch{return null}
+  const ranks=new Map();
+  for(const n of ordered){ranks.set(n.id,Math.max(0,...edges.filter(e=>e.to===n.id).map(e=>ranks.get(e.from)+1)))}
+  if(edges.some(e=>ranks.get(e.to)-ranks.get(e.from)!==1)||Math.max(...ranks.values())>7)return null;
+  return {title,direction,nodes,edges,colors,classes,ranks};
+}
+export function renderSimpleHorizontalFlow(source,opts={}){
+  const d=parseSimpleHorizontalFlow(source);if(!d)return null;
+  if(opts.bg&&!/^#[0-9a-f]{3,8}$/i.test(opts.bg)&&opts.bg!=="transparent")return null;
+  const p=palettes[opts.theme==="light"?"light":"dark"],pad=Number(opts.padding??32);
+  if(!Number.isInteger(pad)||pad<0||pad>200)throw new Error("padding must be 0–200");
+  const ranks=Array.from({length:Math.max(...d.ranks.values())+1},()=>[]);
+  for(const n of d.nodes)ranks[d.ranks.get(n.id)].push(n);
+  const nodeWidth=144,nodeH=50,baseGap=84,header=d.title?64:24;
+  const columnGap=ranks.slice(0,-1).map((_,i)=>{
+    const widest=Math.max(0,...d.edges.filter(e=>d.ranks.get(e.from)===i).map(e=>measured(e.label,11)));
+    return Math.ceil(Math.min(250,Math.max(baseGap,2*widest+64)));
+  });
+  const w=Math.ceil(Math.max(400,pad*2+ranks.length*nodeWidth+columnGap.reduce((a,b)=>a+b,0),d.title?measured(d.title,20)+pad*2:0));
+  const longest=Math.max(...ranks.map(a=>a.length));
+  const natural=header+longest*nodeH+Math.max(0,longest-1)*22+32;
+  const h=Math.ceil(Math.max(natural,opts.wide?natural:w/1.8));
+  const contentH=h-header-28,position=new Map(),used=ranks.length*nodeWidth+columnGap.reduce((a,b)=>a+b,0);
+  let x=(w-used)/2;
+  for(const [i,row] of ranks.entries()){
+    const gap=row.length>1?Math.max(22,Math.min(row.length===longest?95:44,(contentH-row.length*nodeH)/(row.length-1))):0;
+    const total=row.length*nodeH+(row.length-1)*gap;
+    const sy=header+(contentH-total)/2;
+    row.forEach((n,j)=>{
+      const px=d.direction==="RL"?w-x-nodeWidth:x,y=sy+j*(nodeH+gap);
+      position.set(n.id,{x:px,y,cx:px+nodeWidth/2,cy:y+nodeH/2});
+    });
+    x+=nodeWidth+(columnGap[i]||0);
+  }
+  let b=d.title?text(w/2,37,fit(d.title,w-2*pad,20),p.ink,20,500,'text-anchor="middle"'):"";
+  const rtl=d.direction==="RL",sign=rtl?-1:1;
+  const port=(list,e)=>list.length===1?0:(list.indexOf(e)-(list.length-1)/2)*Math.min(11,32/(list.length-1));
+  for(const e of d.edges){
+    const a=position.get(e.from),z=position.get(e.to),ax=a.cx+sign*nodeWidth/2,zx=z.cx-sign*nodeWidth/2;
+    const outgoing=d.edges.filter(v=>v.from===e.from).sort((l,r)=>position.get(l.to).cy-position.get(r.to).cy);
+    const incoming=d.edges.filter(v=>v.to===e.to).sort((l,r)=>position.get(l.from).cy-position.get(r.from).cy);
+    const ay=a.cy+port(outgoing,e),zy=z.cy+port(incoming,e);
+    const mid=(ax+zx)/2+sign*(port(outgoing,e)-port(incoming,e))*.45;
+    const stroke=e.dotted?tint(p.muted,"a0",p.page):p.line,end=zx-sign*6;
+    b+='<path d="M '+num(ax)+' '+num(ay)+' H '+num(mid)+' V '+num(zy)+' H '+num(end)+'" stroke="'+stroke+'" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none" '+(e.dotted?'stroke-dasharray="4 4"':'')+'/>';
+    b+='<path d="M '+num(zx)+' '+num(zy)+' L '+num(end)+' '+num(zy-3.5)+' L '+num(end)+' '+num(zy+3.5)+' Z" fill="'+stroke+'"/>';
+    if(e.label){
+      const fan=outgoing.length>1,tx=fan?(mid+end)/2:(ax+mid)/2,ty=(fan?zy:ay);
+      const available=Math.max(16,Math.abs(fan?end-mid:mid-ax)-14);
+      const labels=wrap(e.label,available,11,2),lw=Math.max(...labels.map(l=>measured(l,11)/1.05))+10,lh=labels.length*14+4;
+      b+='<g><title>'+escape(e.label)+'</title>'+rect(tx-lw/2,ty-lh/2,lw,lh,p.page,"none",5);
+      labels.forEach((l,i)=>{b+=text(tx,ty+4-(labels.length-1)*7+i*14,l,p.muted,11,450,'text-anchor="middle"')});
+      b+='</g>';
+    }
+  }
+  for(const n of d.nodes){
+    const a=position.get(n.id),c=d.colors.get(d.classes.get(n.id))||p;
+    b+='<g><title>'+escape(n.label)+'</title>'+rect(a.x,a.y,nodeWidth,nodeH,c.card,c.border,9);
+    const ls=wrap(n.label,nodeWidth-24,14,2);
+    ls.forEach((l,i)=>{b+=text(a.cx,a.cy-(ls.length-1)*8+5+i*16,l,c.ink,14,500,'text-anchor="middle"')});b+='</g>';
+  }
+  return svgRoot(w,h,p,b,d.title||"Flowchart",opts);
+}
+
 export function renderDesign(source,mode,opts={}){
   const d=parseDesign(source,mode);
   if(opts.show)setVisibility(d,"show",opts.show,"CLI --show");
