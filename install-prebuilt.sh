@@ -21,13 +21,24 @@ LINK="$SHARE/agent-draw"
 mkdir -p "$BIN" "$SHARE"
 target="$(mktemp -d "$SHARE/agent-draw-prebuilt.XXXXXX")"
 tempbin="$(mktemp "$BIN/.draw.XXXXXX")"
-trap 'rm -rf "$target"; rm -f "$tempbin"' EXIT HUP INT TERM
+old_link=""
+if [ -L "$LINK" ]; then old_link="$(readlink "$LINK")"; fi
+switched=false
+rollback() {
+  if [ "$switched" = true ]; then
+    if [ -n "$old_link" ]; then ln -sfn "$old_link" "$LINK"; else rm -f "$LINK"; fi
+  fi
+  rm -rf "$target"
+  rm -f "$tempbin"
+}
+trap rollback EXIT HUP INT TERM
 cp -R "$ROOT/renderer" "$ROOT/package.json" "$ROOT/package-lock.json" "$target/"
 if [ "$native" = false ]; then (cd "$target" && PUPPETEER_SKIP_DOWNLOAD=true npm ci --no-audit --no-fund); fi
 cp "$ROOT/draw" "$tempbin"
 chmod 755 "$tempbin"
 "$tempbin" guide >/dev/null
 ln -sfn "$target/renderer" "$LINK"
+switched=true
 mv -f "$tempbin" "$BIN/draw"
 trap - EXIT HUP INT TERM
 echo "Installed $BIN/draw (no compilation)."

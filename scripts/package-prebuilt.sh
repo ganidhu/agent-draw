@@ -16,4 +16,4 @@ chmod 755 "$tmp/$name/draw"
 printf '%s\n' "$platform" > "$tmp/$name/PLATFORM"
 printf '%s\n' "Extract, then run ./install-prebuilt.sh. Read AGENT-QUICKSTART.md." > "$tmp/$name/PREBUILT.txt"
 if [ -d "$ROOT/licenses" ]; then cp -R "$ROOT/licenses" "$tmp/$name/"; fi
-COPYFILE_DISABLE=1 tar -czf "$out/$name.tar.gz" -C "$tmp" "$name"
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$out/$name.tar.gz" -C "$tmp" "$name"

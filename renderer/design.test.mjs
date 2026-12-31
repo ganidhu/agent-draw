@@ -119,3 +119,119 @@ test("status pills use equal intrinsic padding rather than wrapping safety margi
     assert.ok(match,label);assert.ok(Math.abs(Number(match[1])-expected)<.2,label+" padding");
   }
 });
+
+const layouts=[
+  ["delegation","team.delegation"],
+  ["tree","agents.tree"],
+  ["kanban","tasks.kanban"],
+  ["resources","workspace.resources"]
+];
+test("four new layouts render both themes with finite geometry",()=>{
+  for(const [mode,file] of layouts){
+    const source=fs.readFileSync(new URL("../examples/"+file,import.meta.url),"utf8");
+    for(const theme of ["dark","light"]){
+      const result=renderDesign(source,mode,{theme,show:"all"});
+      assert.ok(result.width>0&&result.height>0,mode);
+      assert.match(result.svg,/Viyana/);
+      assert.doesNotMatch(result.svg,/NaN|undefined|Infinity/);
+      assert.match(result.svg,new RegExp(theme==="dark"?"#141414":"#f5f5f6"));
+      const bare=renderDesign(source,mode,{hide:"all"}).svg;
+      assert.doesNotMatch(bare,/<text |<path d=/);
+    }
+  }
+});
+test("delegation validates owner/agent edges and safely escapes labels",()=>{
+  assert.throws(()=>parseDesign("delegation: X\nowner x | Owner\nagent a | Agent","delegation"),/requires an owner/);
+  assert.throws(()=>parseDesign("delegation: X\nowner x | Owner\nowner y | Other\nx -> y","delegation"),/owner -> agent/);
+  assert.throws(()=>parseDesign("delegation: X\nowner x | Owner\nagent a | Agent | progress=101\nx -> a","delegation"),/0–100/);
+  const src="delegation: X\nowner x | <script>\nagent a | Agent | color=#123456 | status=running | detail=Private detail\nx -> a";
+  const minimal=renderDesign(src,"delegation").svg,rich=renderDesign(src,"delegation",{show:"all"}).svg;
+  assert.match(minimal,/&lt;script&gt;/);assert.doesNotMatch(minimal,/<script>|Private detail|Running|#123456/);
+  assert.match(rich,/Private detail|Running/);
+});
+test("tree rejects cycles, disconnected roots and multiple parents",()=>{
+  assert.throws(()=>parseDesign("tree: X\nnode a | A\nnode b | B","tree"),/one root/);
+  assert.throws(()=>parseDesign("tree: X\nnode a | A\nnode b | B\na -> b -> a","tree"),/cycle/);
+  assert.throws(()=>parseDesign("tree: X\nnode a | A\nnode b | B\nnode c | C\na -> c\nb -> c","tree"),/one parent/);
+});
+test("kanban validates items, status and hex colors",()=>{
+  assert.throws(()=>parseDesign("kanban: X\ncard: A","kanban"),/define a column/);
+  assert.throws(()=>parseDesign("kanban: X\ncolumn: Done | bogus","kanban"),/invalid column status/);
+  assert.throws(()=>parseDesign("kanban: X\ncolumn: Done | color=url(bad)","kanban"),/hex color|#RRGGBB/);
+  const s="kanban: X\ncolumn: Done | passed\ncard: Task | detail=More info";
+  assert.doesNotMatch(renderDesign(s,"kanban").svg,/More info/);
+  assert.match(renderDesign(s,"kanban",{show:"details"}).svg,/More info/);
+});
+test("resources groups and icon visibility are configurable",()=>{
+  assert.throws(()=>parseDesign("resources: X\nitem: Orphan","resources"),/define a group/);
+  const source="resources: X\ngroup: Tools\nitem: Search | icon=ZZ | detail=Read notes";
+  assert.doesNotMatch(renderDesign(source,"resources").svg,/>ZZ<|Read notes/);
+  assert.match(renderDesign(source,"resources",{show:"icons,details"}).svg,/>ZZ<|Read notes/);
+});
+
+test("compact tree status badges use centered vector marks, not font glyphs",()=>{
+  const source="tree: Demo\nshow: icons,status,colors\nhide: labels\nnode root | Lead\nnode a | A | status=passed\nroot -> a";
+  const svg=renderDesign(source,"tree").svg;
+  const m=svg.match(/<rect x="([\d.]+)" y="([\d.]+)" width="21" height="21" rx="6"[^>]*\/><g data-status-mark="passed" transform="translate\(([\d.]+) ([\d.]+)\)/);
+  assert.ok(m,"badge includes centered path");
+  assert.equal(Number(m[3]),Number(m[1])+10.5);
+  assert.equal(Number(m[4]),Number(m[2])+10.5);
+  assert.match(svg,/M -4.8 .2 L -1.2 3.8 L 4.8 -3.8/);
+  assert.doesNotMatch(svg,/>✓<|>●</);
+});
+
+test("workflow connections reflect status without overstating incomplete links",()=>{
+  const src="board: Demo\nstep a | A | status=passed\nstep b | B | status=passed\nstep c | C | status=next\nstep d | D | status=idle\na -> b -> c -> d";
+  const rich=renderDesign(src,"board",{show:"status"}).svg;
+  const getStroke=(svg,from,to)=>svg.match(new RegExp('<path d="[^"]+" stroke="([^"]+)"[^>]*><title>'+from+' → '+to+'</title>'))?.[1];
+  assert.equal(getStroke(rich,"a","b"),"#72d39a");
+  assert.equal(getStroke(rich,"b","c"),"#b59ae7");
+  assert.notEqual(getStroke(rich,"c","d"),"#508cc4");
+  assert.equal(getStroke(renderDesign(src,"board").svg,"a","b"),"#508cc4");
+});
+
+test("checklist has centered task marks, no dependency rail, and optional statuses",()=>{
+  const s="checklist: Release\ntask: One | status=passed\ntask: Two | status=blocked | detail=Waiting\ntask: Three";
+  const plain=renderDesign(s,"checklist").svg,rich=renderDesign(s,"checklist",{show:"details,progress,status"}).svg;
+  assert.match(plain,/data-status-mark="passed"/);assert.match(plain,/data-status-mark="blocked"/);
+  assert.doesNotMatch(plain,/Waiting|Passed|1\/3/);
+  assert.match(rich,/Waiting/);assert.match(rich,/1\/3/);
+  assert.throws(()=>parseDesign("checklist: X\ntask: X | status=invalid","checklist"),/invalid status/);
+});
+test("board width accounts for long titles",()=>{
+  const title="An extended workflow heading with more words";
+  assert.match(renderDesign("board: "+title+"\nstep a | A","board").svg,new RegExp(">"+title+"<"));
+});
+
+import {isFlowchart,portraitAlternative,resizeFlowSvg,paddedBounds,MAX_ASPECT} from "./flow-layout.mjs";
+import {platformName,newer,selectAssets,verifyArchive,validateTarList} from "./update.mjs";
+import {createHash} from "node:crypto";
+test("wide flowcharts are reoriented and padded with an enforceable ratio",()=>{
+  const src="---\ntitle: Example\n---\nflowchart LR; A-->B";
+  assert.ok(isFlowchart(src));assert.match(portraitAlternative(src),/flowchart TB/);
+  assert.equal(portraitAlternative("flowchart TB; A-->B"),null);
+  assert.equal(isFlowchart("sequenceDiagram\nA->>B: hi"),false);
+  const svg='<svg width="900" height="200" viewBox="-4 -4 900 200"></svg>';
+  const fit=resizeFlowSvg(svg),wide=resizeFlowSvg(svg,{wide:true});
+  assert.ok(fit.width/fit.height<=MAX_ASPECT);
+  assert.ok(wide.width/wide.height>MAX_ASPECT);
+  assert.ok(fit.padded.x<=-36);
+  assert.ok(resizeFlowSvg(svg,{width:300}).width<=300);
+  assert.throws(()=>paddedBounds({w:10,h:10,x:0,y:0},{padding:201}),/padding/);
+});
+test("updater rejects unsafe versions, platforms, manifests or archive paths",()=>{
+  assert.equal(platformName("darwin","arm64"),"macos-arm64");
+  assert.throws(()=>platformName("linux","arm64"),/no prebuilt/);
+  assert.ok(newer("v0.2.1","0.2.0"));assert.equal(newer("v0.2.0","0.2.0"),false);
+  const b=Buffer.from("fixture"),digest=createHash("sha256").update(b).digest("hex"),name="agent-draw-linux-x86_64.tar.gz";
+  const url="https://github.com/ganidhu/agent-draw/releases/download/v0.2.1/";
+  const asset={name,size:b.length,digest:"sha256:"+digest,browser_download_url:url+name};
+  const release={tag_name:"v0.2.1",assets:[asset,{name:"SHA256SUMS.txt",size:100,browser_download_url:url+"SHA256SUMS.txt"}]};
+  assert.equal(selectAssets(release,"linux-x86_64").name,name);
+  assert.throws(()=>selectAssets({...release,tag_name:"../../x"},"linux-x86_64"),/version/);
+  verifyArchive(b,digest+"  "+name,asset);
+  assert.throws(()=>verifyArchive(Buffer.from("changed"),digest+"  "+name,asset),/checksum/);
+  const prefix="agent-draw-linux-x86_64";
+  validateTarList(prefix+"/\n"+prefix+"/draw\n"+prefix+"/install-prebuilt.sh",prefix);
+  assert.throws(()=>validateTarList(prefix+"/../evil",prefix),/unsafe archive/);
+});

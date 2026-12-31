@@ -1,0 +1,21 @@
+resources: Viyana workspace
+show: icons, colors
+group: Specs and docs
+item: Specs
+item: Plans
+item: Docs
+item: Runbooks
+group: Connectors and automations | columns=4 | layout=icons
+item: GitHub | icon=GH | color=#a2b4cf
+item: Slack | icon=S | color=#70cbb7
+item: Linear | icon=L | color=#a195ef
+item: Jira | icon=J | color=#70b8ff
+item: Notion | icon=N | color=#e0d8d4
+item: Figma | icon=F | color=#ff8585
+item: Drive | icon=G | color=#72d39a
+item: GitLab | icon=GL | color=#f3bb6b
+group: Memory
+item: Decisions
+item: Conventions
+item: Preferences
+item: Learnings

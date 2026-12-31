@@ -60,6 +60,11 @@ function normalizeType(source,mode){
 }
 // The data is always parsed and validated. Visibility changes presentation only.
 const components={
+  checklist:{defaults:["title","frame","rows","icons"],all:["title","frame","rows","icons","status","details","progress","dividers","colors"]},
+  delegation:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","avatars","icons","status","details","progress","colors"]},
+  tree:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","icons","status","details","progress","colors"]},
+  kanban:{defaults:["title","frame","headers","rows"],all:["title","frame","headers","rows","counts","status","details","icons","colors"]},
+  resources:{defaults:["title","frame","headers","items","labels"],all:["title","frame","headers","items","labels","icons","details","colors","counts"]},
   board:{defaults:["title","frame","connectors","labels"],all:["title","frame","connectors","labels","icons","status","progress","details","agents","timings","metadata","chips","avatars","highlights","dividers"]},
   treemap:{defaults:["title","frame","tiles","labels","values","borders"],all:["title","frame","tiles","labels","values","categories","colors","total","borders"]},
   table:{defaults:["title","frame","headers","groups","rows"],all:["title","frame","headers","groups","rows","counts","totals","avatars","dividers","colors"]}
@@ -75,9 +80,93 @@ function setVisibility(d,operation,list,line){
     operation==="show"?d.visible.add(name):d.visible.delete(name);
   }
 }
+const extraModes=new Set(["delegation","tree","kanban","resources","checklist"]);
+function layoutAttrs(fields,n,allowed){
+  const at=attributes(fields,n,allowed);
+  for(const [key,v] of Object.entries(at))required(v,n,key);
+  if(at.color&&!/^#[0-9a-f]{6}$/i.test(at.color))bad(n,"color must be #RRGGBB");
+  if(at.status&&!Object.hasOwn(statuses,at.status))bad(n,"invalid status "+at.status);
+  if(at.progress!==undefined&&(!/^\d{1,3}$/.test(at.progress)||Number(at.progress)>100))bad(n,"progress must be 0–100");
+  return {...at,progress:at.progress===undefined?null:Number(at.progress)};
+}
+function layoutLine(d,s,key,rest,n){
+  if(d.type==="checklist"){
+    if(key!=="task"&&key!=="item")bad(n,"use task: Label | status=passed");
+    if(d.items.length>=120)bad(n,"max 120 tasks");
+    const [label,...fields]=parts(rest),at=layoutAttrs(fields,n,["status","detail","color"]);
+    d.items.push({label:required(label,n,"task label"),...at,status:at.status||"idle"});return;
+  }
+  if(d.type==="tree"||d.type==="delegation"){
+    const m=s.match(/^(node|owner|agent)\s+(.+)$/);
+    if(m){
+      const [role,content]=m.slice(1);
+      if((d.type==="tree"&&role!=="node")||(d.type==="delegation"&&role==="node"))bad(n,"wrong node type for "+d.type);
+      if(d.nodes.length>=60)bad(n,"max 60 nodes");
+      const [id,label,...fields]=parts(content);
+      if(!/^[A-Za-z][\w-]{0,63}$/.test(id))bad(n,"invalid node ID");
+      if(d.nodes.some(x=>x.id===id))bad(n,"duplicate node "+id);
+      const at=layoutAttrs(fields,n,["status","detail","icon","progress","color"]);
+      d.nodes.push({id,role,label:required(label,n,"label"),...at,line:n});return;
+    }
+    if(s.includes("->")){
+      const ids=s.split("->").map(x=>x.trim());
+      if(ids.some(id=>!/^[A-Za-z][\w-]{0,63}$/.test(id)))bad(n,"invalid dependency");
+      for(let j=1;j<ids.length;j++){if(d.edges.length>=120)bad(n,"max 120 connections");d.edges.push({from:ids[j-1],to:ids[j],line:n})}
+      return;
+    }
+  }else{
+    const kan=d.type==="kanban";
+    if(key===(kan?"column":"group")){
+      if(d.lanes.length>=12)bad(n,"max 12 groups");
+      const [label,...fields]=parts(rest);
+      let status="idle";
+      if(kan&&fields.length&&!fields[0].includes("="))status=fields.shift();
+      if(!Object.hasOwn(statuses,status))bad(n,"invalid column status");
+      const at=layoutAttrs(fields,n,kan?["color"]:["color","columns","layout"]);
+      if(at.columns&&!/^[1-4]$/.test(at.columns))bad(n,"columns must be 1–4");
+      if(at.layout&&!["cards","icons"].includes(at.layout))bad(n,"layout must be cards or icons");
+      d.lanes.push({label:required(label,n,"group label"),status,...at,items:[]});return;
+    }
+    if(key===(kan?"card":"item")){
+      if(!d.lanes.length)bad(n,"define a "+(kan?"column":"group")+" first");
+      if(d.lanes.reduce((sum,x)=>sum+x.items.length,0)>=120)bad(n,"max 120 items");
+      const [label,...fields]=parts(rest);
+      const at=layoutAttrs(fields,n,["status","icon","color","detail"]);
+      d.lanes.at(-1).items.push({label:required(label,n,"item label"),...at});return;
+    }
+  }
+  bad(n,"unexpected "+d.type+" directive");
+}
+function validateLayout(d){
+  if(d.type==="checklist"){if(!d.items.length)throw new Error("checklist requires tasks");return}
+  if(d.type==="kanban"||d.type==="resources"){
+    if(!d.lanes.length)throw new Error(d.type+" requires groups");
+    return;
+  }
+  if(!d.nodes.length)throw new Error(d.type+" requires nodes");
+  const ids=new Map(d.nodes.map(n=>[n.id,n])),parents=new Map(),pairs=new Set();
+  for(const e of d.edges){
+    const a=ids.get(e.from),b=ids.get(e.to),k=e.from+"->"+e.to;
+    if(!a||!b)bad(e.line,"unknown dependency "+k);
+    if(pairs.has(k))bad(e.line,"duplicate dependency "+k);
+    if(d.type==="delegation"&&(a.role!=="owner"||b.role!=="agent"))bad(e.line,"connect owner -> agent");
+    if(parents.has(e.to))bad(e.line,"a node may have only one parent");
+    parents.set(e.to,e.from);pairs.add(k);
+  }
+  if(d.type==="delegation"){
+    if(!d.nodes.some(n=>n.role==="owner"))throw new Error("delegation requires an owner");
+    for(const n of d.nodes)if(n.role==="agent"&&!parents.has(n.id))bad(n.line,"agent requires an owner");
+  }else{
+    topological(d.nodes,d.edges);
+    const roots=d.nodes.filter(n=>!parents.has(n.id));
+    if(roots.length!==1)throw new Error("tree requires exactly one root");
+    d.root=roots[0].id;
+  }
+}
 export function parseDesign(source,mode){
+  if(!Object.hasOwn(components,mode))throw new Error("unknown layout "+mode);
   normalizeType(source,mode);
-  const d={type:mode,title:"",theme:"dark",visible:new Set(components[mode].defaults),steps:[],edges:[],meta:[],items:[],columns:[],groups:[],total:null,avatar:null};
+  const d={type:mode,title:"",theme:"dark",visible:new Set(components[mode].defaults),steps:[],edges:[],meta:[],items:[],columns:[],groups:[],nodes:[],lanes:[],total:null,avatar:null};
   let group=null;const seen=new Set();
   for(const [i,raw] of source.split(/\r?\n/).entries()){
     const n=i+1,s=raw.trim();if(!s||s.startsWith("#"))continue;
@@ -85,6 +174,7 @@ export function parseDesign(source,mode){
     if(key===mode){if(d.title)bad(n,"duplicate title");d.title=required(rest,n,"title");continue}
     if(key==="theme"){if(seen.has(key))bad(n,"duplicate theme");if(!palettes[rest])bad(n,"theme must be light or dark");d.theme=rest;seen.add(key);continue}
     if(key==="show"||key==="hide"){setVisibility(d,key,rest,n);continue}
+    if(extraModes.has(mode)){layoutLine(d,s,key,rest,n);continue}
     if(mode==="board"){
       if(s.startsWith("step ")){
         if(d.steps.length>=MAX_STEPS)bad(n,"too many steps");
@@ -139,6 +229,7 @@ export function parseDesign(source,mode){
     bad(n,"unexpected "+mode+" directive");
   }
   if(!d.title)throw new Error("missing "+mode+" title");
+  if(extraModes.has(mode)){validateLayout(d);return d}
   if(mode==="board"){
     if(!d.steps.length)throw new Error("board requires at least one step");
     if(!d.edges.length) for(let i=1;i<d.steps.length;i++)d.edges.push({from:d.steps[i-1].id,to:d.steps[i].id,line:d.steps[i].line});
@@ -173,7 +264,7 @@ export function topological(nodes,edges){
   for(const e of edges){remaining.set(e.to,remaining.get(e.to)+1);next.get(e.from).push(e.to)}
   const ordered=[];const done=new Set();
   while(ordered.length<nodes.length){
-    const n=nodes.find(x=>!done.has(x.id)&&remaining.get(x.id)===0);if(!n)throw new Error("board dependencies contain a cycle");
+    const n=nodes.find(x=>!done.has(x.id)&&remaining.get(x.id)===0);if(!n)throw new Error("dependencies contain a cycle");
     ordered.push(n);done.add(n.id);
     for(const v of next.get(n.id))remaining.set(v,remaining.get(v)-1)
   }return ordered;
@@ -211,9 +302,9 @@ function badge(x,y,status,p){
   const w=textX+textAdvance+padding;
   return {width:w,svg:rect(x,y,w,23,tint(c,"17",p.card),"none",6)+circle(x+padding+3,y+11.5,3,c)+text(x+textX,y+16.5,label,c,12,500)};
 }
-function avatar(x,y,agent,p){
+function avatar(x,y,agent,p,override){
   const hues=["blue","purple","cyan","amber","green"],v=Array.from(agent).reduce((a,c)=>Math.imul(a^c.codePointAt(0),16777619)>>>0,2166136261);
-  const c=p[hues[v%hues.length]];
+  const c=override||p[hues[v%hues.length]];
   return rect(x,y,22,22,tint(c,"20",p.card),"none",7)+text(x+11,y+15,Array.from(agent)[0]?.toUpperCase()||"?",c,11,550,'text-anchor="middle"');
 }
 function svgRoot(w,h,p,body,title,opts={}){
@@ -237,10 +328,12 @@ function board(d,p,opts){
   const rail=on("connectors")?ends.length*12+30:0;
   const textDemand=Math.max(0,...d.steps.flatMap(s=>[on("labels")?measured(s.title,15):0,on("details")?measured(s.detail,13):0,on("agents")?measured(s.agent,12):0]));
   const statusSpace=on("status")?110:18;
-  const width=Math.max(on("progress")?440:300,rail+statusSpace+Math.min(430,textDemand)+68);
+  const headingWidth=on("title")?Math.min(600,measured(d.title,20))+(on("progress")?220:56)+(on("icons")?42:0):0;
+  const width=Math.max(on("progress")?440:300,rail+statusSpace+Math.min(430,textDemand)+68,headingWidth);
   const tx=26+rail,titleWidth=width-tx-statusSpace-18;
   const header=on("title")||on("icons")||on("progress");
-  let y=header?(on("progress")?85:66):25;
+  const headingLines=on("title")?wrap(d.title,width-(on("icons")?68:26)-(on("progress")?185:26),20,4):[];
+  let y=header?(on("progress")?85:66)+Math.max(0,headingLines.length-1)*24:25;
   const rows=d.steps.map(s=>{
     const titleLines=on("labels")?wrap(s.title,titleWidth,15,3):[];
     const detailLines=on("details")&&s.detail?wrap(s.detail,titleWidth,13,4):[];
@@ -263,16 +356,18 @@ function board(d,p,opts){
   if(on("highlights"))body+='<defs><linearGradient id="active-row"><stop offset="0" stop-color="'+tint(p.blue,"16",p.card)+'"/><stop offset="1" stop-color="'+p.surface+'"/></linearGradient></defs>';
   const titleX=on("icons")?68:26;
   if(on("icons"))body+=rect(26,26,30,30,tint(p.blue,"20",p.card),"none",9)+rect(35,35,12,12,p.blue,"none",3);
-  if(on("title"))body+=text(titleX,46,fit(d.title,width-titleX-(on("progress")?185:26),20),p.ink,20,550);
+  if(on("title"))headingLines.forEach((l,i)=>{body+=text(titleX,46+i*24,l,p.ink,20,550)});
   if(on("progress")){
     body+=rect(width-172,34,100,7,p.track,"none",4)+rect(width-172,34,percent,7,p.green,"none",4)+text(width-26,42,percent+"%",p.muted,13,450,'text-anchor="end"');
-    body+=text(titleX,64,passed+" of "+d.steps.length+" complete",p.muted,12);
+    body+=text(titleX,64+Math.max(0,headingLines.length-1)*24,passed+" of "+d.steps.length+" complete",p.muted,12);
   }
   if(header&&on("dividers"))body+=line(26,y-10,width-26,y-10,p.border);
   const rootX=38;
   for(const e of routed){
     const a=rows[e.a].cy,b=rows[e.b].cy,c=rootX+e.lane*12;
-    const stroke=on("status")?(d.steps[e.b].status==="blocked"?p.amber:d.steps[e.b].status==="failed"?p.red:p.line):p.line;
+    const from=d.steps[e.a].status,to=d.steps[e.b].status;
+    const inactive=tint(p.muted,"70",p.card);
+    const stroke=on("status")?(to==="passed"?(from==="passed"?p.green:inactive):to==="idle"?inactive:p[statuses[to][1]]):p.line;
     body+='<path d="M '+rootX+' '+a+' C '+rootX+' '+(a+10)+' '+c+' '+(a+9)+' '+c+' '+(a+16)+' L '+c+' '+(b-16)+' C '+c+' '+(b-6)+' '+rootX+' '+(b-8)+' '+rootX+' '+b+'" stroke="'+stroke+'" stroke-width="1.6" fill="none" stroke-linecap="round" opacity="0.88"><title>'+escape(e.from+" → "+e.to)+'</title></path>';
   }
   for(const row of rows){
@@ -382,13 +477,214 @@ function table(d,p,opts){
   }
   return svgRoot(w,h,p,b,d.title,opts);
 }
+// Vector marks use a centered 12×12 coordinate system. No font glyphs,
+// text baselines, or platform-dependent fallback fonts participate.
+function statusMark(cx,cy,status,color,scale=1){
+  const strokes={
+    passed:'<path d="M -4.8 .2 L -1.2 3.8 L 4.8 -3.8"/>',
+    failed:'<path d="M -3.7 -3.7 L 3.7 3.7 M 3.7 -3.7 L -3.7 3.7"/>',
+    running:'<circle cx="0" cy="0" r="4.6" stroke-dasharray="21 8" transform="rotate(-65)"/>',
+    blocked:'<path d="M 0 -4 L 0 .6"/><circle cx="0" cy="3.6" r=".9" fill="currentColor" stroke="none"/>',
+    next:'<path d="M -4 0 H 4 M 1 -3 L 4 0 L 1 3"/>',
+    idle:'<circle cx="0" cy="-3.8" r="1" fill="currentColor" stroke="none"/><circle cx="0" cy="0" r="1" fill="currentColor" stroke="none"/><circle cx="0" cy="3.8" r="1" fill="currentColor" stroke="none"/>'
+  };
+  return '<g data-status-mark="'+status+'" transform="translate('+num(cx)+' '+num(cy)+') scale('+scale+')" color="'+color+'" fill="none" stroke="'+color+'" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+strokes[status]+'</g>';
+}
+function contrastInk(hex){
+  const channels=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+  const l=.2126*channels[0]+.7152*channels[1]+.0722*channels[2];
+  return l>.179?"#141414":"#ffffff";
+}
+function miniIcon(x,y,label,p,color=p.muted){
+  const initials=fit(label||"•",22,11);
+  return rect(x,y,28,28,tint(color,"18",p.card),tint(color,"45",p.card),7)+text(x+14,y+18,initials,color,11,650,'text-anchor="middle"');
+}
+function checklist(d,p,opts){
+  const on=k=>d.visible.has(k),iconSpace=on("icons")?34:0,statusSpace=on("status")?112:0;
+  const content=Math.max(200,...d.items.map(t=>Math.max(measured(t.label,15),on("details")?measured(t.detail||"",13):0)));
+  const w=Math.ceil(Math.max(320,Math.min(640,content+iconSpace+statusSpace+60),on("title")?Math.min(640,measured(d.title,20)+64):0));
+  const width=w-60-iconSpace-statusSpace,heading=on("title")?wrap(d.title,w-52,20,4):[];
+  const header=heading.length?34+heading.length*24:24;
+  let y=header+(on("progress")?21:0),body="";
+  const complete=d.items.filter(t=>t.status==="passed").length;
+  if(on("title"))heading.forEach((l,i)=>{body+=text(26,40+i*24,l,p.ink,20,550)});
+  if(on("progress")){
+    const ratio=complete/d.items.length;
+    body+=rect(26,header-3,w-140,5,p.track,"none",3)+rect(26,header-3,(w-140)*ratio,5,p.green,"none",3)+text(w-26,header+4,complete+"/"+d.items.length,p.muted,12,450,'text-anchor="end"');
+  }
+  if(on("rows"))for(const task of d.items){
+    const col=layoutColor(d,task,p,p[statuses[task.status][1]]);
+    const labels=wrap(task.label,width,15,4),details=on("details")&&task.detail?wrap(task.detail,width,13,4):[];
+    const h=Math.max(38,14+labels.length*19+details.length*16),cy=y+18;
+    if(on("icons")){
+      const filled=task.status==="passed";
+      body+=rect(27,cy-10,21,21,filled?col:p.surface,filled?col:tint(col,"90",p.card),6);
+      if(task.status!=="idle")body+=statusMark(37.5,cy+.5,task.status,filled?contrastInk(col):col,.95);
+    }
+    let ty=y+23;const tx=27+iconSpace;
+    for(const l of labels){body+=text(tx,ty,l,p.ink,15,450);ty+=19}
+    for(const l of details){body+=text(tx,ty,l,p.muted,13,400);ty+=16}
+    if(on("status")){const b=badge(0,y+6,task.status,p);body+='<g transform="translate('+(w-26-b.width)+' 0)">'+b.svg+'</g>'}
+    if(on("dividers"))body+=line(26,y+h,w-26,y+h,p.border);
+    y+=h;
+  }
+  const height=Math.max(90,y+26);
+  if(on("frame"))body=rect(12,12,w-24,height-24,p.card,p.border,14)+body;
+  return svgRoot(w,height,p,body,d.title,opts);
+}
+function layoutColor(d,entry,p,fallback=p.muted){
+  if(!d.visible.has("colors"))return fallback;
+  return entry.color||p[statuses[entry.status||"idle"][1]]||fallback;
+}
+function robot(x,y,p){
+  return '<g fill="none" stroke="'+p+'" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="'+(x+3)+'" y="'+(y+7)+'" width="18" height="13" rx="4"/><path d="M '+(x+12)+' '+(y+7)+' v-4 h-4 M '+x+' '+(y+12)+' v4 M '+(x+24)+' '+(y+12)+' v4"/><circle cx="'+(x+9)+'" cy="'+(y+13)+'" r=".9" fill="'+p+'"/><circle cx="'+(x+15)+'" cy="'+(y+13)+'" r=".9" fill="'+p+'"/></g>';
+}
+function layoutHeader(d,p,width){
+  return d.visible.has("title")?text(24,36,fit(d.title,width-48,20),p.ink,20,550):"";
+}
+function graphCard(d,p,n,x,y,w,h,owner=false){
+  const on=k=>d.visible.has(k),col=layoutColor(d,n,p,p.muted);
+  let b=on("frame")?rect(x,y,w,h,owner?p.card:p.surface,p.border,8):"";
+  const icon=owner?on("avatars"):on("icons");
+  if(icon)b+=owner?avatar(x+12,y+11,n.label,p,on("colors")?n.color:undefined):n.icon?miniIcon(x+10,y+8,n.icon,p,col):robot(x+12,y+10,p.ink);
+  let tx=x+(icon?46:14),ty=y+27;
+  if(on("labels")){b+=text(tx,ty,fit(n.label,w-(tx-x)-14,14),p.ink,14,500);ty+=20}
+  if(on("details")&&n.detail){b+=text(tx,ty,fit(n.detail,w-(tx-x)-12,12),p.muted,12);ty+=17}
+  if(on("status")&&n.status){
+    const color=layoutColor(d,n,p,p[statuses[n.status][1]]);
+    b+=statusMark(tx+5,ty-4,n.status,color,.72)+text(tx+15,ty,statuses[n.status][0],color,12,450)
+  }
+  if(on("progress")&&n.progress!==null){
+    b+=rect(x+12,y+h-9,w-24,3,p.track,"none",2)+rect(x+12,y+h-9,(w-24)*n.progress/100,3,col,"none",2)
+  }
+  return '<g><title>'+escape(n.label)+'</title>'+b+'</g>';
+}
+function graphCardHeight(d,n){
+  return 20+(d.visible.has("labels")?20:0)+(d.visible.has("details")&&n.detail?17:0)+(d.visible.has("status")&&n.status?17:0)+(d.visible.has("progress")&&n.progress!==null?8:0);
+}
+function delegation(d,p,opts){
+  const on=k=>d.visible.has(k),w=608,left=24,right=368,ow=240,aw=216;
+  let y=on("title")?54:24,b=layoutHeader(d,p,w);
+  for(const owner of d.nodes.filter(n=>n.role==="owner")){
+    const agents=d.edges.filter(e=>e.from===owner.id).map(e=>d.nodes.find(n=>n.id===e.to));
+    const ah=Math.max(54,...agents.map(n=>graphCardHeight(d,n)+4)),oh=Math.max(54,graphCardHeight(d,owner)+4);
+    const height=Math.max(oh,agents.length*ah+Math.max(0,agents.length-1)*12);
+    const oy=y+(height-oh)/2,oyc=oy+oh/2;
+    if(on("connectors")&&agents.length){
+      const x=(left+ow+right)/2;
+      const first=y+ah/2,last=y+(agents.length-1)*(ah+12)+ah/2;
+      b+=line(left+ow,oyc,x,oyc,p.line,'stroke-width="1.4"')+line(x,first,x,last,p.line,'stroke-width="1.4"');
+      agents.forEach((n,i)=>{const cy=y+i*(ah+12)+ah/2;b+=line(x,cy,right,cy,p.line,'stroke-width="1.4"')})
+    }
+    b+=graphCard(d,p,owner,left,oy,ow,oh,true);
+    agents.forEach((n,i)=>{b+=graphCard(d,p,n,right,y+i*(ah+12),aw,ah)});
+    y+=height+24;
+  }
+  return svgRoot(w,Math.max(150,y-4),p,b,d.title,opts);
+}
+function tree(d,p,opts){
+  const on=k=>d.visible.has(k),children=new Map(d.nodes.map(n=>[n.id,[]])),ids=new Map(d.nodes.map(n=>[n.id,n]));
+  for(const e of d.edges)children.get(e.from).push(e.to);
+  const sizes=new Map(),pos=new Map(),compact=!on("labels")&&!on("details")&&!on("progress"),gap=compact?34:24,cw=compact?58:142,ch=compact?58:Math.max(56,...d.nodes.map(n=>graphCardHeight(d,n)+5)),rh=ch+45;
+  function span(id){const list=children.get(id);const v=Math.max(cw,list.reduce((sum,c)=>sum+span(c),0)+gap*Math.max(0,list.length-1));sizes.set(id,v);return v}
+  const w=Math.max(420,span(d.root)+48);
+  const top=on("title")?56:24;let deepest=0;
+  function place(id,x,depth){const width=sizes.get(id),list=children.get(id);pos.set(id,{x:x+width/2-cw/2,y:top+depth*rh});deepest=Math.max(deepest,depth);
+    let cx=x;for(const child of list){place(child,cx,depth+1);cx+=sizes.get(child)+gap}}
+  place(d.root,(w-sizes.get(d.root))/2,0);
+  let b=layoutHeader(d,p,w);
+  if(on("connectors"))for(const [parent,list] of children){
+    if(!list.length)continue;
+    const a=pos.get(parent),ax=a.x+cw/2,mid=a.y+ch+22.5;
+    const centers=list.map(id=>pos.get(id).x+cw/2);
+    const stroke='stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
+    b+=line(ax,a.y+ch,ax,mid,p.line,stroke);
+    b+=line(Math.min(ax,...centers),mid,Math.max(ax,...centers),mid,p.line,stroke);
+    for(const id of list){const c=pos.get(id),cx=c.x+cw/2;b+=line(cx,mid,cx,c.y,p.line,stroke)}
+  }
+  for(const n of d.nodes){
+    const a=pos.get(n.id);
+    if(!compact){b+=graphCard(d,p,n,a.x,a.y,cw,ch);continue}
+    const col=layoutColor(d,n,p,p[statuses[n.status||"idle"][1]]);
+    b+='<g><title>'+escape(n.label)+'</title>';
+    if(on("frame"))b+=rect(a.x,a.y,cw,ch,n.id===d.root?p.surface:p.card,p.border,8);
+    if(on("icons"))b+=n.icon?text(a.x+cw/2,a.y+ch/2+4,fit(n.icon,cw-12,14),p.ink,14,500,'text-anchor="middle"'):robot(a.x+(cw-24)/2,a.y+(ch-24)/2,p.ink);
+    if(on("status")&&n.status){
+      const bx=a.x+cw-15,by=a.y-5,bs=21;
+      b+=rect(bx,by,bs,bs,col,p.page,6)+statusMark(bx+bs/2,by+bs/2,n.status,contrastInk(col),.91);
+    }
+    b+='</g>';
+  }
+  return svgRoot(w,top+deepest*rh+ch+24,p,b,d.title,opts);
+}
+function kanban(d,p,opts){
+  const on=k=>d.visible.has(k),cw=278,gap=14,cols=Math.min(3,d.lanes.length),w=48+cols*cw+(cols-1)*gap;
+  const top=on("title")?54:24;let b=layoutHeader(d,p,w),y=top;
+  for(let k=0;k<d.lanes.length;k+=cols){
+    const row=d.lanes.slice(k,k+cols),header=on("headers")?36:8;
+    const height=header+Math.max(28,...row.map(g=>on("rows")?g.items.reduce((n,item)=>n+(on("details")&&item.detail?58:40),0):0))+10;
+    row.forEach((g,i)=>{
+      const x=24+i*(cw+gap),col=layoutColor(d,g,p,p[statuses[g.status][1]]);
+      if(on("frame"))b+=rect(x,y,cw,height,p.surface,p.border,12);
+      if(on("headers")){
+        b+=text(x+14,y+23,fit(g.label.toUpperCase(),cw-55,12),on("colors")?col:p.muted,12,500,'letter-spacing=".6"');
+        if(on("counts"))b+=text(x+cw-14,y+23,String(g.items.length),p.muted,12,550,'text-anchor="end"')
+      }
+      let cy=y+header;
+      if(on("rows"))for(const item of g.items){
+        const h=on("details")&&item.detail?50:32,c=layoutColor(d,{...item,color:item.color||g.color,status:item.status||g.status},p,p[statuses[item.status||g.status][1]]);
+        if(on("frame"))b+=rect(x+8,cy,cw-16,h,p.card,p.border,7);
+        let lx=x+20;
+        if(on("status")){b+=circle(lx+5,cy+16,7,"none",c)+statusMark(lx+5,cy+16,item.status||g.status,c,.67);lx+=21}
+        const icon=on("icons")&&item.icon;
+        if(icon)b+=text(x+cw-18,cy+21,fit(item.icon,25,12),c,12,550,'text-anchor="end"');
+        b+=text(lx,cy+21,fit(item.label,x+cw-lx-(icon?49:18),14),p.ink,14,500);
+        if(on("details")&&item.detail)b+=text(lx,cy+38,fit(item.detail,x+cw-lx-18,12),p.muted,12);
+        cy+=h+8;
+      }
+    });
+    y+=height+gap;
+  }
+  return svgRoot(w,y+10,p,b,d.title,opts);
+}
+function resources(d,p,opts){
+  const on=k=>d.visible.has(k),cols=Math.min(3,d.lanes.length),cw=280,gap=14,w=48+cols*cw+(cols-1)*gap;
+  let y=on("title")?55:24,b=layoutHeader(d,p,w);
+  for(let k=0;k<d.lanes.length;k+=cols){
+    const row=d.lanes.slice(k,k+cols),header=on("headers")?40:10,ih=on("details")?58:43;
+    const height=header+Math.max(36,...row.map(g=>on("items")?Math.ceil(g.items.length/Number(g.columns||2))*ih:0))+12;
+    row.forEach((g,i)=>{
+      const x=24+i*(cw+gap);
+      if(on("frame"))b+=rect(x,y,cw,height,p.card,p.border,12);
+      if(on("headers")){
+        b+=text(x+14,y+25,fit(g.label.toUpperCase(),cw-(on("counts")?45:28),12),layoutColor(d,g,p,p.muted),12,500,'letter-spacing=".35"');
+        if(on("counts"))b+=text(x+cw-14,y+25,String(g.items.length),p.muted,12,500,'text-anchor="end"')
+      }
+      if(on("items"))g.items.forEach((item,j)=>{
+        const gc=Number(g.columns||2),tw=(cw-24-(gc-1)*10)/gc,tx=x+12+(j%gc)*(tw+10),ty=y+header+Math.floor(j/gc)*ih;
+        const c=layoutColor(d,item,p,p.muted),h=ih-8;
+        if(g.layout==="icons"&&on("icons")){
+          b+='<g><title>'+escape(item.label)+'</title>'+miniIcon(tx+(tw-28)/2,ty+3,item.icon||item.label.slice(0,2),p,c)+'</g>';
+          return;
+        }
+        if(on("frame"))b+=rect(tx,ty,tw,h,p.surface,p.border,6);
+        let lx=tx+8;
+        if(on("icons")&&item.icon){b+=miniIcon(lx,ty+4,item.icon,p,c);lx+=34}
+        if(on("labels"))b+=text(lx,ty+22,fit(item.label,tx+tw-lx-6,13),p.ink,13,500);
+        if(on("details")&&item.detail)b+=text(lx,ty+39,fit(item.detail,tx+tw-lx-6,11),p.muted,11)
+      });
+    });y+=height+gap;
+  }
+  return svgRoot(w,y+10,p,b,d.title,opts);
+}
+
 export function renderDesign(source,mode,opts={}){
   const d=parseDesign(source,mode);
   if(opts.show)setVisibility(d,"show",opts.show,"CLI --show");
   if(opts.hide)setVisibility(d,"hide",opts.hide,"CLI --hide");
   const theme=opts.theme==="auto"||!opts.theme?d.theme:opts.theme;
   const p=palettes[theme];if(!p)throw new Error("invalid theme "+theme);
-  return ({board,treemap,table}[mode])(d,p,opts);
+  return ({board,treemap,table,delegation,tree,kanban,resources,checklist}[mode])(d,p,opts);
 }
 export function findChrome(config={}){
   const choices=[process.env.PUPPETEER_EXECUTABLE_PATH,config.executablePath,"/usr/bin/chromium","/usr/bin/chromium-browser","/usr/bin/google-chrome","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean);
@@ -400,7 +696,9 @@ function atomicOutput(file,data){
   finally{fs.rmSync(tmp,{recursive:true,force:true})}
 }
 export function writeDesign(source,mode,opts,config={}){
-  const result=renderDesign(source,mode,opts);
+  return writeSvgExport(renderDesign(source,mode,opts),opts,config);
+}
+export function writeSvgExport(result,opts,config={}){
   const ext=path.extname(opts.out).toLowerCase();
   fs.mkdirSync(path.dirname(opts.out),{recursive:true});
   if(ext===".svg"){atomicOutput(opts.out,result.svg);return result}

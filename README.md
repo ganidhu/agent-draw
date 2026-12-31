@@ -4,7 +4,7 @@ A Blood CLI for agents that turns Mermaid or the compact **draw DSL** into an ex
 
 - Accepts any Mermaid diagram as-is.
 - Adds a terse DSL for system maps: zones, nodes, shapes, tones, and typed arrows.
-- Includes three native SVG design modes: workflow boards, proportional treemaps, and grouped tables. No Mermaid dependency for these three modes.
+- Includes eight native SVG design modes: workflow boards, proportional treemaps, grouped tables, delegation maps, agent trees, Kanban boards, resource grids and checklists. No Mermaid dependency for native modes.
 - Exports `.png`, `.svg`, or `.pdf` with light/dark themes using compact card layouts, subtle borders, high-contrast typography, restrained status tints, and blue connectors. Original Mermaid input stays supported.
 - `draw guide` prints the cheat sheet, `draw --mermaid` prints the compiled Mermaid.
 
@@ -28,12 +28,14 @@ If `-o` is omitted, the output is written next to the input file with a `.png` e
 | `-t, --theme T` | `dark`, `light`, or `auto` (DSL `theme`, default `dark` for every mode) |
 | `-s, --scale N` | PNG pixel density (default `2`) |
 | `-w, --width N` | Maximum diagram dimension in pixels (`0` = auto) |
-| `--tall` | Force a taller top-to-bottom layout (DSL: `TB`; Mermaid: switches LR/RL flowcharts to TB) |
+| `--tall` | Force top-to-bottom layout |
+| `--wide` | Keep an intentionally wide Mermaid/draw flowchart |
+| `--padding N` | Flowchart side padding, 0–200 logical pixels (default 32) |
 | `--transparent` | Transparent background |
 | `--show LIST` | Enable named native-mode components (comma-separated; all or none) |
 | `--hide LIST` | Disable named native-mode components after other visibility choices |
 | `--bg COLOR` | Override background color |
-| `-l, --lang L` | `auto`, `mermaid`, `draw`, `board`, `treemap`, or `table` |
+| `-l, --lang L` | `auto`, `mermaid`, `draw`, `board`, `treemap`, `table`, `delegation`, `tree`, `kanban`, `resources`, or `checklist` |
 | `-f, --source FILE` | Read the diagram from a file |
 | `--mermaid` | Print compiled Mermaid instead of rendering (draw/Mermaid only) |
 | `--guide` | Print the DSL cheat sheet |
@@ -91,6 +93,11 @@ can then add just what is needed. Multiple directives apply in order. CLI
 | Board | title, frame, connectors, labels | icons, status, progress, details, agents, timings, metadata, chips, avatars, highlights, dividers |
 | Treemap | title, frame, tiles, labels, values, borders | categories, colors, total |
 | Table | title, frame, headers, groups, rows | counts, totals, avatars, dividers, colors |
+| Delegation | title, frame, labels, connectors | avatars, icons, status, details, progress, colors |
+| Tree | title, frame, labels, connectors | icons, status, details, progress, colors |
+| Kanban | title, frame, headers, rows | counts, status, details, icons, colors |
+| Resources | title, frame, headers, items, labels | icons, details, colors, counts |
+| Checklist | title, frame, rows, icons | status, details, progress, dividers, colors |
 
 All default components can also be hidden. Agent chip avatars require chips;
 counts/totals appear inside group headers; tile colours appear on tiles.
@@ -102,7 +109,7 @@ which nodes, labels and edges to include.
 These export deterministic, self-contained, accessible SVG. Export PNG or PDF
 with a locally installed Chromium/Chrome binary. No new npm libraries or online
 rendering are needed for native modes. Choose the mode with the file extension,
-a first-line directive, or `--lang board|treemap|table`.
+a first-line directive, or `--lang` with the mode name.
 
 ### Workflow cards / branch merges (`.board`)
 
@@ -180,13 +187,67 @@ Native modes support `--theme`, `--transparent`, hex `--bg`, `--scale 1–4`
 for PNG, and `--width` to cap the maximum canvas dimension. All modes default to dark; use `--theme light` or `theme: light` to override. `--mermaid` is intentionally not
 supported for native modes because their output is direct SVG layout.
 
+### Delegation maps (`.delegation`)
+Define an owner and one or more agents, then connect them:
+```
+delegation: Team
+owner maya | Maya | detail=Review rollout
+agent d1 | Droid 01 | status=running | progress=80
+agent d2 | Droid 02 | status=passed | progress=100
+maya -> d1
+maya -> d2
+```
+`draw examples/team.delegation --show avatars,icons,status,details,progress,colors -o team.svg`.
+Each agent belongs to exactly one owner. Progress is an explicit integer 0–100; it is never estimated.
+
+### Compact agent trees (`.tree`)
+```
+tree: Pipeline
+node lead | Lead | status=running
+node research | Research | status=passed
+node build | Build | status=running
+lead -> research
+lead -> build
+```
+For the icon-based tree, use `--show icons,status,colors --hide labels`; full labels remain accessible in SVG titles. Trees require one root, one parent per child, and no cycles.
+
+### Kanban cards (`.kanban`)
+```
+kanban: Release
+column: In progress | running
+card: Review layout | detail=Check contrast
+column: Done | passed
+card: Build CLI
+```
+`draw examples/tasks.kanban --show counts,status,colors -o tasks.png`. Columns wrap after three.
+
+### Resource groups (`.resources`)
+```
+resources: Workspace
+group: Specs and docs
+item: Specs
+item: Runbooks
+group: Connectors | columns=4 | layout=icons
+item: GitHub | icon=GH | color=#a2b4cf
+item: Slack | icon=S | color=#70cbb7
+```
+`draw examples/workspace.resources --show icons,colors -o workspace.svg`. Group columns default to 2 (1–4 supported). Icon grids use initials or short custom icon text rather than external images. Hover accessible SVG titles for names.
+
+Every new layout supports `show:`/`hide:` and dark/light themes. Use `color=#RRGGBB` on nodes, columns/groups, or items with `--show colors`. Text and attributes are validated and escaped.
+
+### Task checklists (`.checklist`)
+```
+checklist: Release tasks
+task: Final review | status=passed
+task: Verify installers | status=running
+task: Publish release | status=blocked | detail=Await approval
+task: Update docs | status=idle
+```
+`draw examples/tasks.checklist --show details,progress -o tasks.png`. Check marks, running indicators, blocked marks and empty boxes communicate state without a timeline. Counts are based on tasks marked passed.
+
 ## Layout guidance
 
-Prefer tall, portrait-leaning diagrams. Wide strips are hard to read in chat and docs.
-
-- Write `direction: TB` in the DSL, or pass `--tall`, instead of `LR` for multi-step flows.
-- `draw` measures the exported image and prints a hint when the result is wider than `2:1`, suggesting `direction: TB` or `--tall`.
-- `--tall` also switches plain Mermaid `flowchart LR` / `graph LR` sources to `TB`.
+Flowcharts default to at most a 1.8:1 canvas ratio. The CLI measures the rendered content and tries top-to-bottom when a left-to-right graph is too wide. If it still runs wide, it preserves space around the graph and suggests splitting it. Flowcharts get 32 logical pixels of extra side padding by default (customize via `--padding N`). Use `--wide` for a deliberately wide graph, `--tall` to force a top-to-bottom graph. Other native chart layouts retain their natural proportions.
 
 ## Design language
 
@@ -222,7 +283,9 @@ If you already have a checkout, run `./install.sh` inside it.
 Use `./install.sh --native-only` to skip Mermaid dependencies.
 Run `$HOME/.local/bin/draw guide` if that directory is not on PATH.
 
-Update the managed checkout with:
+For prebuilt installs, run `draw update` to fetch and verify the latest stable GitHub release, then replace the local binary and renderer. It preserves native-only installation mode. The 0.1 release must be upgraded using the prebuilt install command once to gain this command.
+
+Update a source checkout with:
 
 ```sh
 git -C "$HOME/.local/share/agent-draw-src" pull --ff-only && "$HOME/.local/share/agent-draw-src/install.sh"
@@ -251,7 +314,7 @@ blood build . -o draw
 - `main.blood` — CLI, DSL parser, Mermaid compiler, tests
 - `renderer/render.mjs` — calls `mmdc`, manages themes and background
 - `renderer/config-dark.json`, `renderer/config-light.json` — Mermaid theme variables
-- `renderer/design.mjs` — board, treemap and grouped-table parsers and direct SVG/PNG/PDF rendering
+- `renderer/design.mjs` — native layout parsers and direct SVG/PNG/PDF rendering
 - `renderer/design.test.mjs` — native design and validation tests
 - `renderer/fonts/` — Inter Latin variable WOFF2 from @fontsource-variable/inter 6.0.2, SIL OFL license and measured Latin glyph widths
 - `examples/architecture.draw` — sample system diagram

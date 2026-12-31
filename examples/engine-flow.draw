@@ -1,0 +1,13 @@
+title: One service handles the project
+direction: LR
+user "You" [tone=accent]
+assistant "Agent" [tone=accent]
+team "Team, later" [tone=muted]
+processor "Engine: one change at a time" [tone=info]
+screen "Your screen" [tone=good]
+saved "Saved project" [tone=good]
+user -> processor : small change
+assistant -> processor : small change
+team -.-> processor
+processor -> screen : at once
+processor -> saved : in background
