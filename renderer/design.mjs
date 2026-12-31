@@ -60,6 +60,10 @@ function normalizeType(source,mode){
 }
 // The data is always parsed and validated. Visibility changes presentation only.
 const components={
+  delegation:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","avatars","icons","status","details","progress","colors"]},
+  tree:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","icons","status","details","progress","colors"]},
+  kanban:{defaults:["title","frame","headers","rows"],all:["title","frame","headers","rows","counts","status","details","icons","colors"]},
+  resources:{defaults:["title","frame","headers","items","labels"],all:["title","frame","headers","items","labels","icons","details","colors","counts"]},
   board:{defaults:["title","frame","connectors","labels"],all:["title","frame","connectors","labels","icons","status","progress","details","agents","timings","metadata","chips","avatars","highlights","dividers"]},
   treemap:{defaults:["title","frame","tiles","labels","values","borders"],all:["title","frame","tiles","labels","values","categories","colors","total","borders"]},
   table:{defaults:["title","frame","headers","groups","rows"],all:["title","frame","headers","groups","rows","counts","totals","avatars","dividers","colors"]}
@@ -75,9 +79,86 @@ function setVisibility(d,operation,list,line){
     operation==="show"?d.visible.add(name):d.visible.delete(name);
   }
 }
+const extraModes=new Set(["delegation","tree","kanban","resources"]);
+function layoutAttrs(fields,n,allowed){
+  const at=attributes(fields,n,allowed);
+  for(const [key,v] of Object.entries(at))required(v,n,key);
+  if(at.color&&!/^#[0-9a-f]{6}$/i.test(at.color))bad(n,"color must be #RRGGBB");
+  if(at.status&&!Object.hasOwn(statuses,at.status))bad(n,"invalid status "+at.status);
+  if(at.progress!==undefined&&(!/^\d{1,3}$/.test(at.progress)||Number(at.progress)>100))bad(n,"progress must be 0–100");
+  return {...at,progress:at.progress===undefined?null:Number(at.progress)};
+}
+function layoutLine(d,s,key,rest,n){
+  if(d.type==="tree"||d.type==="delegation"){
+    const m=s.match(/^(node|owner|agent)\s+(.+)$/);
+    if(m){
+      const [role,content]=m.slice(1);
+      if((d.type==="tree"&&role!=="node")||(d.type==="delegation"&&role==="node"))bad(n,"wrong node type for "+d.type);
+      if(d.nodes.length>=60)bad(n,"max 60 nodes");
+      const [id,label,...fields]=parts(content);
+      if(!/^[A-Za-z][\w-]{0,63}$/.test(id))bad(n,"invalid node ID");
+      if(d.nodes.some(x=>x.id===id))bad(n,"duplicate node "+id);
+      const at=layoutAttrs(fields,n,["status","detail","icon","progress","color"]);
+      d.nodes.push({id,role,label:required(label,n,"label"),...at,line:n});return;
+    }
+    if(s.includes("->")){
+      const ids=s.split("->").map(x=>x.trim());
+      if(ids.some(id=>!/^[A-Za-z][\w-]{0,63}$/.test(id)))bad(n,"invalid dependency");
+      for(let j=1;j<ids.length;j++){if(d.edges.length>=120)bad(n,"max 120 connections");d.edges.push({from:ids[j-1],to:ids[j],line:n})}
+      return;
+    }
+  }else{
+    const kan=d.type==="kanban";
+    if(key===(kan?"column":"group")){
+      if(d.lanes.length>=12)bad(n,"max 12 groups");
+      const [label,...fields]=parts(rest);
+      let status="idle";
+      if(kan&&fields.length&&!fields[0].includes("="))status=fields.shift();
+      if(!Object.hasOwn(statuses,status))bad(n,"invalid column status");
+      const at=layoutAttrs(fields,n,kan?["color"]:["color","columns","layout"]);
+      if(at.columns&&!/^[1-4]$/.test(at.columns))bad(n,"columns must be 1–4");
+      if(at.layout&&!["cards","icons"].includes(at.layout))bad(n,"layout must be cards or icons");
+      d.lanes.push({label:required(label,n,"group label"),status,...at,items:[]});return;
+    }
+    if(key===(kan?"card":"item")){
+      if(!d.lanes.length)bad(n,"define a "+(kan?"column":"group")+" first");
+      if(d.lanes.reduce((sum,x)=>sum+x.items.length,0)>=120)bad(n,"max 120 items");
+      const [label,...fields]=parts(rest);
+      const at=layoutAttrs(fields,n,["status","icon","color","detail"]);
+      d.lanes.at(-1).items.push({label:required(label,n,"item label"),...at});return;
+    }
+  }
+  bad(n,"unexpected "+d.type+" directive");
+}
+function validateLayout(d){
+  if(d.type==="kanban"||d.type==="resources"){
+    if(!d.lanes.length)throw new Error(d.type+" requires groups");
+    return;
+  }
+  if(!d.nodes.length)throw new Error(d.type+" requires nodes");
+  const ids=new Map(d.nodes.map(n=>[n.id,n])),parents=new Map(),pairs=new Set();
+  for(const e of d.edges){
+    const a=ids.get(e.from),b=ids.get(e.to),k=e.from+"->"+e.to;
+    if(!a||!b)bad(e.line,"unknown dependency "+k);
+    if(pairs.has(k))bad(e.line,"duplicate dependency "+k);
+    if(d.type==="delegation"&&(a.role!=="owner"||b.role!=="agent"))bad(e.line,"connect owner -> agent");
+    if(parents.has(e.to))bad(e.line,"a node may have only one parent");
+    parents.set(e.to,e.from);pairs.add(k);
+  }
+  if(d.type==="delegation"){
+    if(!d.nodes.some(n=>n.role==="owner"))throw new Error("delegation requires an owner");
+    for(const n of d.nodes)if(n.role==="agent"&&!parents.has(n.id))bad(n.line,"agent requires an owner");
+  }else{
+    topological(d.nodes,d.edges);
+    const roots=d.nodes.filter(n=>!parents.has(n.id));
+    if(roots.length!==1)throw new Error("tree requires exactly one root");
+    d.root=roots[0].id;
+  }
+}
 export function parseDesign(source,mode){
+  if(!Object.hasOwn(components,mode))throw new Error("unknown layout "+mode);
   normalizeType(source,mode);
-  const d={type:mode,title:"",theme:"dark",visible:new Set(components[mode].defaults),steps:[],edges:[],meta:[],items:[],columns:[],groups:[],total:null,avatar:null};
+  const d={type:mode,title:"",theme:"dark",visible:new Set(components[mode].defaults),steps:[],edges:[],meta:[],items:[],columns:[],groups:[],nodes:[],lanes:[],total:null,avatar:null};
   let group=null;const seen=new Set();
   for(const [i,raw] of source.split(/\r?\n/).entries()){
     const n=i+1,s=raw.trim();if(!s||s.startsWith("#"))continue;
@@ -85,6 +166,7 @@ export function parseDesign(source,mode){
     if(key===mode){if(d.title)bad(n,"duplicate title");d.title=required(rest,n,"title");continue}
     if(key==="theme"){if(seen.has(key))bad(n,"duplicate theme");if(!palettes[rest])bad(n,"theme must be light or dark");d.theme=rest;seen.add(key);continue}
     if(key==="show"||key==="hide"){setVisibility(d,key,rest,n);continue}
+    if(extraModes.has(mode)){layoutLine(d,s,key,rest,n);continue}
     if(mode==="board"){
       if(s.startsWith("step ")){
         if(d.steps.length>=MAX_STEPS)bad(n,"too many steps");
@@ -139,6 +221,7 @@ export function parseDesign(source,mode){
     bad(n,"unexpected "+mode+" directive");
   }
   if(!d.title)throw new Error("missing "+mode+" title");
+  if(extraModes.has(mode)){validateLayout(d);return d}
   if(mode==="board"){
     if(!d.steps.length)throw new Error("board requires at least one step");
     if(!d.edges.length) for(let i=1;i<d.steps.length;i++)d.edges.push({from:d.steps[i-1].id,to:d.steps[i].id,line:d.steps[i].line});
@@ -173,7 +256,7 @@ export function topological(nodes,edges){
   for(const e of edges){remaining.set(e.to,remaining.get(e.to)+1);next.get(e.from).push(e.to)}
   const ordered=[];const done=new Set();
   while(ordered.length<nodes.length){
-    const n=nodes.find(x=>!done.has(x.id)&&remaining.get(x.id)===0);if(!n)throw new Error("board dependencies contain a cycle");
+    const n=nodes.find(x=>!done.has(x.id)&&remaining.get(x.id)===0);if(!n)throw new Error("dependencies contain a cycle");
     ordered.push(n);done.add(n.id);
     for(const v of next.get(n.id))remaining.set(v,remaining.get(v)-1)
   }return ordered;
@@ -382,13 +465,156 @@ function table(d,p,opts){
   }
   return svgRoot(w,h,p,b,d.title,opts);
 }
+function miniIcon(x,y,label,p,color=p.muted){
+  const initials=fit(label||"•",22,11);
+  return rect(x,y,28,28,tint(color,"18",p.card),tint(color,"45",p.card),7)+text(x+14,y+18,initials,color,11,650,'text-anchor="middle"');
+}
+function layoutColor(d,entry,p,fallback=p.muted){
+  if(!d.visible.has("colors"))return fallback;
+  return entry.color||p[statuses[entry.status||"idle"][1]]||fallback;
+}
+function robot(x,y,p){
+  return '<g fill="none" stroke="'+p+'" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="'+(x+3)+'" y="'+(y+7)+'" width="18" height="13" rx="4"/><path d="M '+(x+12)+' '+(y+7)+' v-4 h-4 M '+x+' '+(y+12)+' v4 M '+(x+24)+' '+(y+12)+' v4"/><circle cx="'+(x+9)+'" cy="'+(y+13)+'" r=".9" fill="'+p+'"/><circle cx="'+(x+15)+'" cy="'+(y+13)+'" r=".9" fill="'+p+'"/></g>';
+}
+function layoutHeader(d,p,width){
+  return d.visible.has("title")?text(24,36,fit(d.title,width-48,20),p.ink,20,550):"";
+}
+function graphCard(d,p,n,x,y,w,h,owner=false){
+  const on=k=>d.visible.has(k),col=layoutColor(d,n,p,p.muted);
+  let b=on("frame")?rect(x,y,w,h,owner?p.card:p.surface,p.border,8):"";
+  const icon=owner?on("avatars"):on("icons");
+  if(icon)b+=owner?avatar(x+12,y+11,n.label,p):n.icon?miniIcon(x+10,y+8,n.icon,p,col):robot(x+12,y+10,p.ink);
+  let tx=x+(icon?46:14),ty=y+27;
+  if(on("labels")){b+=text(tx,ty,fit(n.label,w-(tx-x)-14,14),p.ink,14,550);ty+=20}
+  if(on("details")&&n.detail){b+=text(tx,ty,fit(n.detail,w-(tx-x)-12,12),p.muted,12);ty+=17}
+  if(on("status")&&n.status){
+    const color=layoutColor(d,n,p,p[statuses[n.status][1]]);
+    b+=circle(tx+3,ty-4,3,color)+text(tx+12,ty,statuses[n.status][0],color,12,500)
+  }
+  if(on("progress")&&n.progress!==null){
+    b+=rect(x+12,y+h-9,w-24,3,p.track,"none",2)+rect(x+12,y+h-9,(w-24)*n.progress/100,3,col,"none",2)
+  }
+  return '<g><title>'+escape(n.label)+'</title>'+b+'</g>';
+}
+function graphCardHeight(d,n){
+  return 20+(d.visible.has("labels")?20:0)+(d.visible.has("details")&&n.detail?17:0)+(d.visible.has("status")&&n.status?17:0)+(d.visible.has("progress")&&n.progress!==null?8:0);
+}
+function delegation(d,p,opts){
+  const on=k=>d.visible.has(k),w=650,left=24,right=422,ow=270,aw=204;
+  let y=on("title")?54:24,b=layoutHeader(d,p,w);
+  for(const owner of d.nodes.filter(n=>n.role==="owner")){
+    const agents=d.edges.filter(e=>e.from===owner.id).map(e=>d.nodes.find(n=>n.id===e.to));
+    const ah=Math.max(54,...agents.map(n=>graphCardHeight(d,n)+4)),oh=Math.max(54,graphCardHeight(d,owner)+4);
+    const height=Math.max(oh,agents.length*ah+Math.max(0,agents.length-1)*12);
+    const oy=y+(height-oh)/2,oyc=oy+oh/2;
+    if(on("connectors")&&agents.length){
+      const x=(left+ow+right)/2;
+      const first=y+ah/2,last=y+(agents.length-1)*(ah+12)+ah/2;
+      b+=line(left+ow,oyc,x,oyc,p.line,'stroke-width="1.4"')+line(x,first,x,last,p.line,'stroke-width="1.4"');
+      agents.forEach((n,i)=>{const cy=y+i*(ah+12)+ah/2;b+=line(x,cy,right,cy,p.line,'stroke-width="1.4"')})
+    }
+    b+=graphCard(d,p,owner,left,oy,ow,oh,true);
+    agents.forEach((n,i)=>{b+=graphCard(d,p,n,right,y+i*(ah+12),aw,ah)});
+    y+=height+28;
+  }
+  return svgRoot(w,Math.max(150,y-4),p,b,d.title,opts);
+}
+function tree(d,p,opts){
+  const on=k=>d.visible.has(k),children=new Map(d.nodes.map(n=>[n.id,[]])),ids=new Map(d.nodes.map(n=>[n.id,n]));
+  for(const e of d.edges)children.get(e.from).push(e.to);
+  const sizes=new Map(),pos=new Map(),compact=!on("labels")&&!on("details")&&!on("progress"),gap=compact?25:24,cw=compact?68:142,ch=compact?68:Math.max(56,...d.nodes.map(n=>graphCardHeight(d,n)+5)),rh=ch+45;
+  function span(id){const list=children.get(id);const v=Math.max(cw,list.reduce((sum,c)=>sum+span(c),0)+gap*Math.max(0,list.length-1));sizes.set(id,v);return v}
+  const w=Math.max(420,span(d.root)+48);
+  const top=on("title")?56:24;let deepest=0;
+  function place(id,x,depth){const width=sizes.get(id),list=children.get(id);pos.set(id,{x:x+width/2-cw/2,y:top+depth*rh});deepest=Math.max(deepest,depth);
+    let cx=x;for(const child of list){place(child,cx,depth+1);cx+=sizes.get(child)+gap}}
+  place(d.root,(w-sizes.get(d.root))/2,0);
+  let b=layoutHeader(d,p,w);
+  if(on("connectors"))for(const e of d.edges){const a=pos.get(e.from),c=pos.get(e.to),ax=a.x+cw/2,cx=c.x+cw/2,mid=a.y+ch+22.5;
+    b+='<path d="M '+num(ax)+' '+num(a.y+ch)+' V '+num(mid)+' H '+num(cx)+' V '+num(c.y)+'" fill="none" stroke="'+p.line+'" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'}
+  for(const n of d.nodes){
+    const a=pos.get(n.id);
+    if(!compact){b+=graphCard(d,p,n,a.x,a.y,cw,ch);continue}
+    const col=layoutColor(d,n,p,p[statuses[n.status||"idle"][1]]);
+    b+='<g><title>'+escape(n.label)+'</title>';
+    if(on("frame"))b+=rect(a.x,a.y,cw,ch,n.id===d.root?p.surface:p.card,p.border,8);
+    if(on("icons"))b+=n.icon?miniIcon(a.x+20,a.y+20,n.icon,p,col):robot(a.x+22,a.y+22,p.ink);
+    if(on("status")&&n.status){
+      const statusIcon=n.status==="passed"?"✓":n.status==="failed"?"×":n.status==="running"?"●":n.status==="blocked"?"!":"·";
+      b+=rect(a.x+cw-23,a.y-3,25,25,col,p.page,7)+text(a.x+cw-10.5,a.y+14,statusIcon,on("colors")?p.card:p.page,15,700,'text-anchor="middle"');
+    }
+    b+='</g>';
+  }
+  return svgRoot(w,top+deepest*rh+ch+24,p,b,d.title,opts);
+}
+function kanban(d,p,opts){
+  const on=k=>d.visible.has(k),cw=278,gap=14,cols=Math.min(3,d.lanes.length),w=48+cols*cw+(cols-1)*gap;
+  const top=on("title")?54:24;let b=layoutHeader(d,p,w),y=top;
+  for(let k=0;k<d.lanes.length;k+=cols){
+    const row=d.lanes.slice(k,k+cols),header=on("headers")?36:8;
+    const height=header+Math.max(28,...row.map(g=>on("rows")?g.items.reduce((n,item)=>n+(on("details")&&item.detail?58:40),0):0))+10;
+    row.forEach((g,i)=>{
+      const x=24+i*(cw+gap),col=layoutColor(d,g,p,p[statuses[g.status][1]]);
+      if(on("frame"))b+=rect(x,y,cw,height,p.surface,p.border,12);
+      if(on("headers")){
+        b+=text(x+14,y+23,fit(g.label.toUpperCase(),cw-55,12),on("colors")?col:p.muted,12,600);
+        if(on("counts"))b+=text(x+cw-14,y+23,String(g.items.length),p.muted,12,550,'text-anchor="end"')
+      }
+      let cy=y+header;
+      if(on("rows"))for(const item of g.items){
+        const h=on("details")&&item.detail?50:32,c=layoutColor(d,{...item,color:item.color||g.color,status:item.status||g.status},p,p[statuses[item.status||g.status][1]]);
+        if(on("frame"))b+=rect(x+8,cy,cw-16,h,p.card,p.border,7);
+        let lx=x+20;
+        if(on("status")){b+=circle(lx+4,cy+16,5,"none",c)+circle(lx+4,cy+16,2,c);lx+=18}
+        const icon=on("icons")&&item.icon;
+        if(icon)b+=text(x+cw-18,cy+21,fit(item.icon,25,12),c,12,550,'text-anchor="end"');
+        b+=text(lx,cy+21,fit(item.label,x+cw-lx-(icon?49:18),14),p.ink,14,500);
+        if(on("details")&&item.detail)b+=text(lx,cy+38,fit(item.detail,x+cw-lx-18,12),p.muted,12);
+        cy+=h+8;
+      }
+    });
+    y+=height+gap;
+  }
+  return svgRoot(w,y+10,p,b,d.title,opts);
+}
+function resources(d,p,opts){
+  const on=k=>d.visible.has(k),cols=Math.min(3,d.lanes.length),cw=264,gap=14,w=48+cols*cw+(cols-1)*gap;
+  let y=on("title")?55:24,b=layoutHeader(d,p,w);
+  for(let k=0;k<d.lanes.length;k+=cols){
+    const row=d.lanes.slice(k,k+cols),header=on("headers")?40:10,ih=on("details")?58:43;
+    const height=header+Math.max(36,...row.map(g=>on("items")?Math.ceil(g.items.length/Number(g.columns||2))*ih:0))+12;
+    row.forEach((g,i)=>{
+      const x=24+i*(cw+gap);
+      if(on("frame"))b+=rect(x,y,cw,height,p.card,p.border,12);
+      if(on("headers")){
+        b+=text(x+14,y+25,fit(g.label.toUpperCase(),cw-(on("counts")?45:28),12),layoutColor(d,g,p,p.muted),12,600);
+        if(on("counts"))b+=text(x+cw-14,y+25,String(g.items.length),p.muted,12,500,'text-anchor="end"')
+      }
+      if(on("items"))g.items.forEach((item,j)=>{
+        const gc=Number(g.columns||2),tw=(cw-24-(gc-1)*10)/gc,tx=x+12+(j%gc)*(tw+10),ty=y+header+Math.floor(j/gc)*ih;
+        const c=layoutColor(d,item,p,p.muted),h=ih-8;
+        if(g.layout==="icons"&&on("icons")){
+          b+='<g><title>'+escape(item.label)+'</title>'+miniIcon(tx+(tw-28)/2,ty+3,item.icon||item.label.slice(0,2),p,c)+'</g>';
+          return;
+        }
+        if(on("frame"))b+=rect(tx,ty,tw,h,p.surface,p.border,6);
+        let lx=tx+8;
+        if(on("icons")&&item.icon){b+=miniIcon(lx,ty+4,item.icon,p,c);lx+=34}
+        if(on("labels"))b+=text(lx,ty+22,fit(item.label,tx+tw-lx-6,13),p.ink,13,500);
+        if(on("details")&&item.detail)b+=text(lx,ty+39,fit(item.detail,tx+tw-lx-6,11),p.muted,11)
+      });
+    });y+=height+gap;
+  }
+  return svgRoot(w,y+10,p,b,d.title,opts);
+}
+
 export function renderDesign(source,mode,opts={}){
   const d=parseDesign(source,mode);
   if(opts.show)setVisibility(d,"show",opts.show,"CLI --show");
   if(opts.hide)setVisibility(d,"hide",opts.hide,"CLI --hide");
   const theme=opts.theme==="auto"||!opts.theme?d.theme:opts.theme;
   const p=palettes[theme];if(!p)throw new Error("invalid theme "+theme);
-  return ({board,treemap,table}[mode])(d,p,opts);
+  return ({board,treemap,table,delegation,tree,kanban,resources}[mode])(d,p,opts);
 }
 export function findChrome(config={}){
   const choices=[process.env.PUPPETEER_EXECUTABLE_PATH,config.executablePath,"/usr/bin/chromium","/usr/bin/chromium-browser","/usr/bin/google-chrome","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean);

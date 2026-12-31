@@ -119,3 +119,52 @@ test("status pills use equal intrinsic padding rather than wrapping safety margi
     assert.ok(match,label);assert.ok(Math.abs(Number(match[1])-expected)<.2,label+" padding");
   }
 });
+
+const layouts=[
+  ["delegation","team.delegation"],
+  ["tree","agents.tree"],
+  ["kanban","tasks.kanban"],
+  ["resources","workspace.resources"]
+];
+test("four new layouts render both themes with finite geometry",()=>{
+  for(const [mode,file] of layouts){
+    const source=fs.readFileSync(new URL("../examples/"+file,import.meta.url),"utf8");
+    for(const theme of ["dark","light"]){
+      const result=renderDesign(source,mode,{theme,show:"all"});
+      assert.ok(result.width>0&&result.height>0,mode);
+      assert.match(result.svg,/Viyana/);
+      assert.doesNotMatch(result.svg,/NaN|undefined|Infinity/);
+      assert.match(result.svg,new RegExp(theme==="dark"?"#141414":"#f5f5f6"));
+      const bare=renderDesign(source,mode,{hide:"all"}).svg;
+      assert.doesNotMatch(bare,/<text |<path d=/);
+    }
+  }
+});
+test("delegation validates owner/agent edges and safely escapes labels",()=>{
+  assert.throws(()=>parseDesign("delegation: X\nowner x | Owner\nagent a | Agent","delegation"),/requires an owner/);
+  assert.throws(()=>parseDesign("delegation: X\nowner x | Owner\nowner y | Other\nx -> y","delegation"),/owner -> agent/);
+  assert.throws(()=>parseDesign("delegation: X\nowner x | Owner\nagent a | Agent | progress=101\nx -> a","delegation"),/0–100/);
+  const src="delegation: X\nowner x | <script>\nagent a | Agent | color=#123456 | status=running | detail=Private detail\nx -> a";
+  const minimal=renderDesign(src,"delegation").svg,rich=renderDesign(src,"delegation",{show:"all"}).svg;
+  assert.match(minimal,/&lt;script&gt;/);assert.doesNotMatch(minimal,/<script>|Private detail|Running|#123456/);
+  assert.match(rich,/Private detail|Running/);
+});
+test("tree rejects cycles, disconnected roots and multiple parents",()=>{
+  assert.throws(()=>parseDesign("tree: X\nnode a | A\nnode b | B","tree"),/one root/);
+  assert.throws(()=>parseDesign("tree: X\nnode a | A\nnode b | B\na -> b -> a","tree"),/cycle/);
+  assert.throws(()=>parseDesign("tree: X\nnode a | A\nnode b | B\nnode c | C\na -> c\nb -> c","tree"),/one parent/);
+});
+test("kanban validates items, status and hex colors",()=>{
+  assert.throws(()=>parseDesign("kanban: X\ncard: A","kanban"),/define a column/);
+  assert.throws(()=>parseDesign("kanban: X\ncolumn: Done | bogus","kanban"),/invalid column status/);
+  assert.throws(()=>parseDesign("kanban: X\ncolumn: Done | color=url(bad)","kanban"),/hex color|#RRGGBB/);
+  const s="kanban: X\ncolumn: Done | passed\ncard: Task | detail=More info";
+  assert.doesNotMatch(renderDesign(s,"kanban").svg,/More info/);
+  assert.match(renderDesign(s,"kanban",{show:"details"}).svg,/More info/);
+});
+test("resources groups and icon visibility are configurable",()=>{
+  assert.throws(()=>parseDesign("resources: X\nitem: Orphan","resources"),/define a group/);
+  const source="resources: X\ngroup: Tools\nitem: Search | icon=ZZ | detail=Read notes";
+  assert.doesNotMatch(renderDesign(source,"resources").svg,/>ZZ<|Read notes/);
+  assert.match(renderDesign(source,"resources",{show:"icons,details"}).svg,/>ZZ<|Read notes/);
+});

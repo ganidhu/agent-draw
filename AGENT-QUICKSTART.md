@@ -1,28 +1,20 @@
-# Agent Draw: quick start
+# Agent Draw
+Install using the [prebuilt command](README.md#install). Node 20+; npm and local Chrome/Chromium for Mermaid and image exports. No Blood compiler needed for prebuilt releases.
 
-**Install once** (Node 20+, npm; local Chrome/Chromium for PNG/PDF and Mermaid). Use the [prebuilt install command](README.md#install) for Apple Silicon macOS or Linux x86-64. No Blood compiler needed. Source build and upgrade instructions are in the README.
+Write a plain-text file. Run `draw input.board -o output.png` (SVG for crisp, scalable output). Dark and minimal by default. Use `--theme light`, `--transparent`, `--show status,details` or `--show all --hide progress`. Never invent data.
 
-If `draw` isn't on PATH, use `$HOME/.local/bin/draw`.
+Every native file starts with `mode: Title`; then one directive per line.
 
-**Pick the smallest diagram that explains the answer.** Write a plain text file, then `draw input.board -o output.png`. SVG is crisp and PNG is good for chat; PDF is supported. Dark and minimal by default. Add `--theme light` or `--transparent` if needed. Never invent statuses, timings or amounts.
-
-| Need | File | Minimal syntax |
+| Layout | Extension | Directives |
 | --- | --- | --- |
-| Relationships / ownership | `.draw` | `title: Ownership`, `direction: TB`, `orion "Orion"`, `audio "Audio"`, `orion -> audio` |
-| Tasks / branches / dependencies | `.board` | See example below |
-| Proportions | `.treemap` | `treemap: Context`, `item: Chat \| 30k \| kind=chat` |
-| Grouped records | `.table` | `table: Invoices`, `columns: Name \| Amount`, `group: Paid \| passed`, `row: Cedar \| 1250` |
-| Existing Mermaid | `.mmd` | `flowchart TB; A --> B` |
+| System map | `.draw` | `title: Map`, `a "API"`, `b "DB"`, `a -> b` |
+| Workflow | `.board` | `step a \| Research \| status=passed`, `step b \| Build`, `a -> b` |
+| Proportions | `.treemap` | `item: Chat \| 30k \| kind=chat` |
+| Grouped table | `.table` | `columns: Name \| Amount`, `group: Paid \| passed`, `row: Cedar \| 1250` |
+| Delegation | `.delegation` | `owner u \| Maya`, `agent a \| Droid`, `u -> a` |
+| Hierarchy | `.tree` | `node a \| Lead`, `node b \| Worker`, `a -> b` |
+| Status columns | `.kanban` | `column: Done \| passed`, `card: Test` |
+| Resource grid | `.resources` | `group: Tools`, `item: GitHub \| icon=GH` |
+| Mermaid | `.mmd` | `flowchart TB; A --> B` |
 
-Each comma-separated instruction in the table is its own line.
-
-```text
-board: Release
-step a | Update UI | status=passed | agent=Claude
-step b | Test audio | status=running | agent=Orion
-step c | Merge | status=blocked
-a -> c
-b -> c
-```
-
-Board dependencies are explicit; without arrows, steps run sequentially. Statuses: `passed running blocked failed next idle`. Show only useful details: `--show status,agents` (board), `--show colors,categories,total` (treemap), `--show counts,totals,avatars,colors` (table). `--show all --hide progress,metadata` customizes native components. See `draw guide` or [README](README.md) if needed. Inspect the actual export and return it, not just the source.
+Statuses: `passed running blocked failed next idle`. Explicit arrows represent dependencies. Use `draw guide` for syntax and [examples](examples/) for complete templates. Inspect the actual export and return it, not just source.

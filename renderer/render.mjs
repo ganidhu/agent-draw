@@ -42,7 +42,7 @@ function parseArgs(argv) {
 
 const opts = parseArgs(process.argv.slice(2));
 const inputExt = path.extname(opts.input).slice(1).toLowerCase();
-const custom = ["board", "treemap", "table"].includes(inputExt);
+const custom = ["board", "treemap", "table", "delegation", "tree", "kanban", "resources"].includes(inputExt);
 const theme = opts.theme === "light" ? "light" : "dark";
 const config = path.join(here, `config-${theme}.json`);
 const puppeteer = path.join(here, "puppeteer-config.json");
@@ -54,7 +54,7 @@ if (custom) {
   } catch (error) { fail("draw: " + error.message); }
   process.exit(0);
 }
-if (opts.show || opts.hide) fail("draw: component visibility is available for board, treemap and table modes");
+if (opts.show || opts.hide) fail("draw: component visibility is available for native layout modes");
 const mmdcCandidates = [
   path.join(here, "node_modules", ".bin", "mmdc"),
   path.join(here, "..", "node_modules", ".bin", "mmdc"),

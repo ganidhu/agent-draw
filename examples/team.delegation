@@ -1,0 +1,17 @@
+delegation: Viyana rollout
+show: details, avatars, icons, status, progress, colors
+owner maya | Maya Patel | detail=Start with 10%. | color=#9b95dd
+owner jordan | Jordan Lee | detail=Watch latency. | color=#53b7bc
+owner sam | Sam Chen | detail=Review the metrics. | color=#c88d9a
+agent a | Droid 01 | status=running | progress=90
+agent b | Droid 02 | status=running | progress=65
+agent c | Droid 03 | status=running | progress=100
+agent d | Droid 04 | status=running | progress=42
+agent e | Droid 05 | status=passed | progress=100
+agent f | Droid 06 | status=running | progress=88
+maya -> a
+maya -> b
+jordan -> c
+jordan -> d
+sam -> e
+sam -> f

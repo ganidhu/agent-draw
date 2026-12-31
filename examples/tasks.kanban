@@ -1,0 +1,14 @@
+kanban: Viyana task board
+show: counts, status, colors
+column: In progress | running | color=#db9c4c
+card: Write the rollout plan
+card: Map requirements
+card: Reconcile feedback
+column: In review | next | color=#57aa7b
+card: Review the examples
+card: Update the docs
+card: Check the layouts
+column: Done | passed | color=#9b7ad4
+card: Add setup script
+card: Build both platforms
+card: Run validation tests
