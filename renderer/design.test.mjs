@@ -179,3 +179,13 @@ test("compact tree status badges use centered vector marks, not font glyphs",()=
   assert.match(svg,/M -4.8 .2 L -1.2 3.8 L 4.8 -3.8/);
   assert.doesNotMatch(svg,/>✓<|>●</);
 });
+
+test("workflow connections reflect status without overstating incomplete links",()=>{
+  const src="board: Demo\nstep a | A | status=passed\nstep b | B | status=passed\nstep c | C | status=next\nstep d | D | status=idle\na -> b -> c -> d";
+  const rich=renderDesign(src,"board",{show:"status"}).svg;
+  const getStroke=(svg,from,to)=>svg.match(new RegExp('<path d="[^"]+" stroke="([^"]+)"[^>]*><title>'+from+' → '+to+'</title>'))?.[1];
+  assert.equal(getStroke(rich,"a","b"),"#72d39a");
+  assert.equal(getStroke(rich,"b","c"),"#b59ae7");
+  assert.notEqual(getStroke(rich,"c","d"),"#508cc4");
+  assert.equal(getStroke(renderDesign(src,"board").svg,"a","b"),"#508cc4");
+});

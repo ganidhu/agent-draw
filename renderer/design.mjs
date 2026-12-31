@@ -355,7 +355,9 @@ function board(d,p,opts){
   const rootX=38;
   for(const e of routed){
     const a=rows[e.a].cy,b=rows[e.b].cy,c=rootX+e.lane*12;
-    const stroke=on("status")?(d.steps[e.b].status==="blocked"?p.amber:d.steps[e.b].status==="failed"?p.red:p.line):p.line;
+    const from=d.steps[e.a].status,to=d.steps[e.b].status;
+    const inactive=tint(p.muted,"70",p.card);
+    const stroke=on("status")?(to==="passed"?(from==="passed"?p.green:inactive):to==="idle"?inactive:p[statuses[to][1]]):p.line;
     body+='<path d="M '+rootX+' '+a+' C '+rootX+' '+(a+10)+' '+c+' '+(a+9)+' '+c+' '+(a+16)+' L '+c+' '+(b-16)+' C '+c+' '+(b-6)+' '+rootX+' '+(b-8)+' '+rootX+' '+b+'" stroke="'+stroke+'" stroke-width="1.6" fill="none" stroke-linecap="round" opacity="0.88"><title>'+escape(e.from+" → "+e.to)+'</title></path>';
   }
   for(const row of rows){
