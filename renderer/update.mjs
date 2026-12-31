@@ -46,7 +46,7 @@ export function verifyArchive(archive,manifest,asset){
   if(archive.length!==asset.size)throw new Error("release asset size mismatch");
 }
 async function fetchBytes(url,max,accept="application/octet-stream"){
-  const response=await fetch(url,{headers:{"User-Agent":"agent-draw-updater","Accept":accept},signal:AbortSignal.timeout(120000)});
+  const response=await fetch(url,{headers:{"User-Agent":"agent-draw-updater","Accept":accept,"Cache-Control":"no-cache"},signal:AbortSignal.timeout(120000)});
   if(!response.ok)throw new Error("download failed: HTTP "+response.status);
   const reader=response.body.getReader(),chunks=[];let total=0;
   try{
@@ -69,7 +69,7 @@ export function validateTarList(list,prefix){
 }
 export async function updateCLI(current){
   const platform=platformName();
-  const release=JSON.parse((await fetchBytes("https://api.github.com/repos/"+REPO+"/releases/latest",2*1024*1024,"application/vnd.github+json")).toString("utf8"));
+  const release=JSON.parse((await fetchBytes("https://api.github.com/repos/"+REPO+"/releases/latest?cache_bust="+Date.now(),2*1024*1024,"application/vnd.github+json")).toString("utf8"));
   if(!newer(release.tag_name,current)){console.log("Agent Draw "+current+" is already up to date.");return}
   const a=selectAssets(release,platform);
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),"agent-draw-update-"));

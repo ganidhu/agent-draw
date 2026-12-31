@@ -235,3 +235,25 @@ test("updater rejects unsafe versions, platforms, manifests or archive paths",()
   validateTarList(prefix+"/\n"+prefix+"/draw\n"+prefix+"/install-prebuilt.sh",prefix);
   assert.throws(()=>validateTarList(prefix+"/../evil",prefix),/unsafe archive/);
 });
+
+import {balancedHorizontalSpacing} from "./flow-layout.mjs";
+test("responsive horizontal flowcharts keep LR and RL directions",()=>{
+  assert.ok(balancedHorizontalSpacing("flowchart LR; A-->B",{w:900,h:220}).nodeSpacing>34);
+  assert.ok(balancedHorizontalSpacing("graph RL; A-->B",{w:900,h:220}));
+  assert.equal(balancedHorizontalSpacing("flowchart TB; A-->B",{w:900,h:220}),null);
+  assert.equal(balancedHorizontalSpacing("flowchart LR; A-->B",{w:400,h:300}),null);
+});
+
+import {parseSimpleHorizontalFlow,renderSimpleHorizontalFlow} from "./design.mjs";
+test("native horizontal flow aligns simple DAGs, keeps direction, and preserves labels",()=>{
+  const src='---\ntitle: Demo\n---\nflowchart LR\n  a("You")\n  b("Agent")\n  c("Engine")\n  d("Saved")\n  a -->|small change| c\n  b -.-> c\n  c -->|in background| d\n  classDef tone_accent fill:#262626,stroke:#666666,color:#f2f2f2,stroke-width:1px;\n  class a,b tone_accent;';
+  const d=parseSimpleHorizontalFlow(src),r=renderSimpleHorizontalFlow(src);
+  assert.equal(d.direction,"LR");assert.equal(d.ranks.get("a"),d.ranks.get("b"));assert.equal(d.ranks.get("d"),2);
+  assert.ok(r.width/r.height<=1.8);assert.match(r.svg,/in background/);assert.match(r.svg,/small change/);
+  assert.doesNotMatch(r.svg,/NaN|undefined/);
+  assert.ok(renderSimpleHorizontalFlow(src,{theme:"light"}).svg.includes("#f5f5f6"));
+  assert.equal(renderSimpleHorizontalFlow(src.replace("flowchart LR","flowchart TB")),null);
+  assert.equal(renderSimpleHorizontalFlow(src+"\n  subgraph X"),null);
+  assert.equal(renderSimpleHorizontalFlow(src+"\n  d --> a"),null);
+  assert.equal(renderSimpleHorizontalFlow(src+"\n  a --> d"),null);
+});

@@ -62,13 +62,13 @@
     "gitBranchLabel4": "#ffffff",
     "gitBranchLabel5": "#ffffff"
   },
-  "themeCSS": ".node .label, .node .label span, .node text { font-weight: 500; }\n.edgeLabel { font-weight: 500; }\n.cluster rect { rx: 10px; ry: 10px; }\n.node rect { rx: 8px; ry: 8px; }\n.flowchart-link { stroke-width: 1.3px; }\n.node, .node rect, .node path, .node polygon, .node circle, .node ellipse, .cluster, .cluster rect { filter: none !important; }\n",
+  "themeCSS": ".node .label, .node .label span, .node text { font-weight: 500; }\n.edgeLabel, .edgeLabel span, .edgeLabel p { font-size: 11px !important; font-weight: 400 !important; }\n.edgeLabel .labelBkg { border-radius: 4px; }\n.cluster rect { rx: 10px; ry: 10px; }\n.node rect { rx: 8px; ry: 8px; }\n.flowchart-link { stroke-width: 1.15px; }\n.node, .node rect, .node path, .node polygon, .node circle, .node ellipse, .cluster, .cluster rect { filter: none !important; }\n",
   "flowchart": {
     "curve": "step",
     "htmlLabels": true,
-    "padding": 12,
-    "nodeSpacing": 28,
-    "rankSpacing": 38,
+    "padding": 9,
+    "nodeSpacing": 34,
+    "rankSpacing": 29,
     "diagramPadding": 16,
     "useMaxWidth": false,
     "defaultRenderer": "dagre"

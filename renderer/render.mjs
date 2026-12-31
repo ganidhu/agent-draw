@@ -4,9 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { findChrome, writeDesign, writeSvgExport, fontCSS } from "./design.mjs";
+import { findChrome, writeDesign, writeSvgExport, renderSimpleHorizontalFlow, fontCSS } from "./design.mjs";
 
-import { isFlowchart, portraitAlternative, flowBounds, paddedBounds, resizeFlowSvg, layoutScore, MAX_ASPECT } from "./flow-layout.mjs";
+import { isFlowchart, balancedHorizontalSpacing, flowBounds, paddedBounds, resizeFlowSvg, layoutScore, MAX_ASPECT } from "./flow-layout.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -63,6 +63,11 @@ if (custom) {
   process.exit(0);
 }
 if (opts.show || opts.hide) fail("draw: component visibility is available for native layout modes");
+try{
+  const source=fs.readFileSync(opts.input,"utf8"),result=renderSimpleHorizontalFlow(source,{...opts,theme});
+  if(result){writeSvgExport(result,opts,browserConfig);process.exit(0)}
+}catch(error){fail("draw: "+error.message)}
+
 const mmdcCandidates = [
   path.join(here, "node_modules", ".bin", "mmdc"),
   path.join(here, "..", "node_modules", ".bin", "mmdc"),
@@ -88,8 +93,8 @@ const background = opts.transparent
   ? "transparent"
   : opts.bg || (theme === "light" ? "#f5f5f6" : "#141414");
 
-function renderMermaid(input,out,dimension=true){
-  const args=["-i",input,"-o",out,"-c",resolvedTheme,"-p",resolvedPuppeteer,"-t","base","-s",opts.scale,"-b",background,"--no-font-embed","-q"];
+function renderMermaid(input,out,dimension=true,themeFile=resolvedTheme){
+  const args=["-i",input,"-o",out,"-c",themeFile,"-p",resolvedPuppeteer,"-t","base","-s",opts.scale,"-b",background,"--no-font-embed","-q"];
   if(dimension&&opts.width&&opts.width!=="0")args.push("--size",opts.width);
   const result=spawnSync(mmdc,args,{encoding:"utf8",timeout:120000});
   if(result.error)throw new Error("could not start Mermaid renderer: "+result.error.message);
@@ -105,23 +110,23 @@ if(isFlowchart(source)){
     const pad=opts.padding??32;
     const natural=paddedBounds(bounds,{wide:true,padding:pad});
     if(!opts.wide&&natural.w/natural.h>MAX_ASPECT){
-      const alt=portraitAlternative(source);
-      if(alt){
-        const alternate=path.join(browserTemp,"portrait.mmd"),image=path.join(browserTemp,"portrait.svg");
-        fs.writeFileSync(alternate,alt);
+      const spacing=balancedHorizontalSpacing(source,natural);
+      if(spacing){
+        const image=path.join(browserTemp,"balanced.svg"),alternateTheme=path.join(browserTemp,"balanced-theme.json");
+        fs.writeFileSync(alternateTheme,JSON.stringify({...themeConfig,flowchart:{...themeConfig.flowchart,...spacing}}));
         try{
-          renderMermaid(alternate,image,false);
+          renderMermaid(opts.input,image,false,alternateTheme);
           const candidate=fs.readFileSync(image,"utf8"),other=flowBounds(candidate);
           const naturalOther=paddedBounds(other,{wide:true,padding:pad});
           if(layoutScore(naturalOther)<layoutScore(natural)){
             svg=candidate;bounds=other;
-            process.stderr.write("hint: switched wide flowchart to top-to-bottom for readability; use --wide for intentional landscape.\n");
+            process.stderr.write("hint: balanced horizontal node spacing; original direction preserved.\n");
           }
-        }catch(error){process.stderr.write("hint: portrait alternative unavailable; applying balanced canvas padding.\n")}
+        }catch(error){process.stderr.write("hint: alternative spacing unavailable; applying balanced canvas padding.\n")}
       }
     }
     const result=resizeFlowSvg(svg,{...opts,padding:pad,background});
-    if(!opts.wide&&bounds.w/bounds.h>MAX_ASPECT)process.stderr.write("hint: consider splitting wide branches into separate diagrams; minimum height preserved.\n");
+    if(!opts.wide&&bounds.w/bounds.h>MAX_ASPECT)process.stderr.write("hint: for additional breathing room use --padding 48; use --tall to reorient or split branches if needed.\n");
     writeSvgExport(result,opts,browserConfig);
   }catch(error){fail("draw: "+error.message)}
   process.exit(0);
