@@ -168,3 +168,14 @@ test("resources groups and icon visibility are configurable",()=>{
   assert.doesNotMatch(renderDesign(source,"resources").svg,/>ZZ<|Read notes/);
   assert.match(renderDesign(source,"resources",{show:"icons,details"}).svg,/>ZZ<|Read notes/);
 });
+
+test("compact tree status badges use centered vector marks, not font glyphs",()=>{
+  const source="tree: Demo\nshow: icons,status,colors\nhide: labels\nnode root | Lead\nnode a | A | status=passed\nroot -> a";
+  const svg=renderDesign(source,"tree").svg;
+  const m=svg.match(/<rect x="([\d.]+)" y="([\d.]+)" width="21" height="21" rx="6"[^>]*\/><g data-status-mark="passed" transform="translate\(([\d.]+) ([\d.]+)\)/);
+  assert.ok(m,"badge includes centered path");
+  assert.equal(Number(m[3]),Number(m[1])+10.5);
+  assert.equal(Number(m[4]),Number(m[2])+10.5);
+  assert.match(svg,/M -4.8 .2 L -1.2 3.8 L 4.8 -3.8/);
+  assert.doesNotMatch(svg,/>✓<|>●</);
+});

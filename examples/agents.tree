@@ -1,7 +1,7 @@
 tree: Viyana agent team
 show: icons, status, colors
 hide: labels
-node lead | Lead | icon=AI | status=running
+node lead | Lead | status=running
 node a | Research | icon=R | status=passed
 node b | Design | icon=D | status=passed
 node c | Build | icon=B | status=running

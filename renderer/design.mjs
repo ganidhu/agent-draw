@@ -294,9 +294,9 @@ function badge(x,y,status,p){
   const w=textX+textAdvance+padding;
   return {width:w,svg:rect(x,y,w,23,tint(c,"17",p.card),"none",6)+circle(x+padding+3,y+11.5,3,c)+text(x+textX,y+16.5,label,c,12,500)};
 }
-function avatar(x,y,agent,p){
+function avatar(x,y,agent,p,override){
   const hues=["blue","purple","cyan","amber","green"],v=Array.from(agent).reduce((a,c)=>Math.imul(a^c.codePointAt(0),16777619)>>>0,2166136261);
-  const c=p[hues[v%hues.length]];
+  const c=override||p[hues[v%hues.length]];
   return rect(x,y,22,22,tint(c,"20",p.card),"none",7)+text(x+11,y+15,Array.from(agent)[0]?.toUpperCase()||"?",c,11,550,'text-anchor="middle"');
 }
 function svgRoot(w,h,p,body,title,opts={}){
@@ -465,6 +465,24 @@ function table(d,p,opts){
   }
   return svgRoot(w,h,p,b,d.title,opts);
 }
+// Vector marks use a centered 12×12 coordinate system. No font glyphs,
+// text baselines, or platform-dependent fallback fonts participate.
+function statusMark(cx,cy,status,color,scale=1){
+  const strokes={
+    passed:'<path d="M -4.8 .2 L -1.2 3.8 L 4.8 -3.8"/>',
+    failed:'<path d="M -3.7 -3.7 L 3.7 3.7 M 3.7 -3.7 L -3.7 3.7"/>',
+    running:'<circle cx="0" cy="0" r="4.6" stroke-dasharray="21 8" transform="rotate(-65)"/>',
+    blocked:'<path d="M 0 -4 L 0 .6"/><circle cx="0" cy="3.6" r=".9" fill="currentColor" stroke="none"/>',
+    next:'<path d="M -4 0 H 4 M 1 -3 L 4 0 L 1 3"/>',
+    idle:'<circle cx="0" cy="-3.8" r="1" fill="currentColor" stroke="none"/><circle cx="0" cy="0" r="1" fill="currentColor" stroke="none"/><circle cx="0" cy="3.8" r="1" fill="currentColor" stroke="none"/>'
+  };
+  return '<g data-status-mark="'+status+'" transform="translate('+num(cx)+' '+num(cy)+') scale('+scale+')" color="'+color+'" fill="none" stroke="'+color+'" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+strokes[status]+'</g>';
+}
+function contrastInk(hex){
+  const channels=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+  const l=.2126*channels[0]+.7152*channels[1]+.0722*channels[2];
+  return l>.179?"#141414":"#ffffff";
+}
 function miniIcon(x,y,label,p,color=p.muted){
   const initials=fit(label||"•",22,11);
   return rect(x,y,28,28,tint(color,"18",p.card),tint(color,"45",p.card),7)+text(x+14,y+18,initials,color,11,650,'text-anchor="middle"');
@@ -483,13 +501,13 @@ function graphCard(d,p,n,x,y,w,h,owner=false){
   const on=k=>d.visible.has(k),col=layoutColor(d,n,p,p.muted);
   let b=on("frame")?rect(x,y,w,h,owner?p.card:p.surface,p.border,8):"";
   const icon=owner?on("avatars"):on("icons");
-  if(icon)b+=owner?avatar(x+12,y+11,n.label,p):n.icon?miniIcon(x+10,y+8,n.icon,p,col):robot(x+12,y+10,p.ink);
+  if(icon)b+=owner?avatar(x+12,y+11,n.label,p,on("colors")?n.color:undefined):n.icon?miniIcon(x+10,y+8,n.icon,p,col):robot(x+12,y+10,p.ink);
   let tx=x+(icon?46:14),ty=y+27;
-  if(on("labels")){b+=text(tx,ty,fit(n.label,w-(tx-x)-14,14),p.ink,14,550);ty+=20}
+  if(on("labels")){b+=text(tx,ty,fit(n.label,w-(tx-x)-14,14),p.ink,14,500);ty+=20}
   if(on("details")&&n.detail){b+=text(tx,ty,fit(n.detail,w-(tx-x)-12,12),p.muted,12);ty+=17}
   if(on("status")&&n.status){
     const color=layoutColor(d,n,p,p[statuses[n.status][1]]);
-    b+=circle(tx+3,ty-4,3,color)+text(tx+12,ty,statuses[n.status][0],color,12,500)
+    b+=statusMark(tx+5,ty-4,n.status,color,.72)+text(tx+15,ty,statuses[n.status][0],color,12,450)
   }
   if(on("progress")&&n.progress!==null){
     b+=rect(x+12,y+h-9,w-24,3,p.track,"none",2)+rect(x+12,y+h-9,(w-24)*n.progress/100,3,col,"none",2)
@@ -500,7 +518,7 @@ function graphCardHeight(d,n){
   return 20+(d.visible.has("labels")?20:0)+(d.visible.has("details")&&n.detail?17:0)+(d.visible.has("status")&&n.status?17:0)+(d.visible.has("progress")&&n.progress!==null?8:0);
 }
 function delegation(d,p,opts){
-  const on=k=>d.visible.has(k),w=650,left=24,right=422,ow=270,aw=204;
+  const on=k=>d.visible.has(k),w=608,left=24,right=368,ow=240,aw=216;
   let y=on("title")?54:24,b=layoutHeader(d,p,w);
   for(const owner of d.nodes.filter(n=>n.role==="owner")){
     const agents=d.edges.filter(e=>e.from===owner.id).map(e=>d.nodes.find(n=>n.id===e.to));
@@ -515,14 +533,14 @@ function delegation(d,p,opts){
     }
     b+=graphCard(d,p,owner,left,oy,ow,oh,true);
     agents.forEach((n,i)=>{b+=graphCard(d,p,n,right,y+i*(ah+12),aw,ah)});
-    y+=height+28;
+    y+=height+24;
   }
   return svgRoot(w,Math.max(150,y-4),p,b,d.title,opts);
 }
 function tree(d,p,opts){
   const on=k=>d.visible.has(k),children=new Map(d.nodes.map(n=>[n.id,[]])),ids=new Map(d.nodes.map(n=>[n.id,n]));
   for(const e of d.edges)children.get(e.from).push(e.to);
-  const sizes=new Map(),pos=new Map(),compact=!on("labels")&&!on("details")&&!on("progress"),gap=compact?25:24,cw=compact?68:142,ch=compact?68:Math.max(56,...d.nodes.map(n=>graphCardHeight(d,n)+5)),rh=ch+45;
+  const sizes=new Map(),pos=new Map(),compact=!on("labels")&&!on("details")&&!on("progress"),gap=compact?34:24,cw=compact?58:142,ch=compact?58:Math.max(56,...d.nodes.map(n=>graphCardHeight(d,n)+5)),rh=ch+45;
   function span(id){const list=children.get(id);const v=Math.max(cw,list.reduce((sum,c)=>sum+span(c),0)+gap*Math.max(0,list.length-1));sizes.set(id,v);return v}
   const w=Math.max(420,span(d.root)+48);
   const top=on("title")?56:24;let deepest=0;
@@ -530,18 +548,25 @@ function tree(d,p,opts){
     let cx=x;for(const child of list){place(child,cx,depth+1);cx+=sizes.get(child)+gap}}
   place(d.root,(w-sizes.get(d.root))/2,0);
   let b=layoutHeader(d,p,w);
-  if(on("connectors"))for(const e of d.edges){const a=pos.get(e.from),c=pos.get(e.to),ax=a.x+cw/2,cx=c.x+cw/2,mid=a.y+ch+22.5;
-    b+='<path d="M '+num(ax)+' '+num(a.y+ch)+' V '+num(mid)+' H '+num(cx)+' V '+num(c.y)+'" fill="none" stroke="'+p.line+'" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'}
+  if(on("connectors"))for(const [parent,list] of children){
+    if(!list.length)continue;
+    const a=pos.get(parent),ax=a.x+cw/2,mid=a.y+ch+22.5;
+    const centers=list.map(id=>pos.get(id).x+cw/2);
+    const stroke='stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
+    b+=line(ax,a.y+ch,ax,mid,p.line,stroke);
+    b+=line(Math.min(ax,...centers),mid,Math.max(ax,...centers),mid,p.line,stroke);
+    for(const id of list){const c=pos.get(id),cx=c.x+cw/2;b+=line(cx,mid,cx,c.y,p.line,stroke)}
+  }
   for(const n of d.nodes){
     const a=pos.get(n.id);
     if(!compact){b+=graphCard(d,p,n,a.x,a.y,cw,ch);continue}
     const col=layoutColor(d,n,p,p[statuses[n.status||"idle"][1]]);
     b+='<g><title>'+escape(n.label)+'</title>';
     if(on("frame"))b+=rect(a.x,a.y,cw,ch,n.id===d.root?p.surface:p.card,p.border,8);
-    if(on("icons"))b+=n.icon?miniIcon(a.x+20,a.y+20,n.icon,p,col):robot(a.x+22,a.y+22,p.ink);
+    if(on("icons"))b+=n.icon?text(a.x+cw/2,a.y+ch/2+4,fit(n.icon,cw-12,14),p.ink,14,500,'text-anchor="middle"'):robot(a.x+(cw-24)/2,a.y+(ch-24)/2,p.ink);
     if(on("status")&&n.status){
-      const statusIcon=n.status==="passed"?"✓":n.status==="failed"?"×":n.status==="running"?"●":n.status==="blocked"?"!":"·";
-      b+=rect(a.x+cw-23,a.y-3,25,25,col,p.page,7)+text(a.x+cw-10.5,a.y+14,statusIcon,on("colors")?p.card:p.page,15,700,'text-anchor="middle"');
+      const bx=a.x+cw-15,by=a.y-5,bs=21;
+      b+=rect(bx,by,bs,bs,col,p.page,6)+statusMark(bx+bs/2,by+bs/2,n.status,contrastInk(col),.91);
     }
     b+='</g>';
   }
@@ -557,7 +582,7 @@ function kanban(d,p,opts){
       const x=24+i*(cw+gap),col=layoutColor(d,g,p,p[statuses[g.status][1]]);
       if(on("frame"))b+=rect(x,y,cw,height,p.surface,p.border,12);
       if(on("headers")){
-        b+=text(x+14,y+23,fit(g.label.toUpperCase(),cw-55,12),on("colors")?col:p.muted,12,600);
+        b+=text(x+14,y+23,fit(g.label.toUpperCase(),cw-55,12),on("colors")?col:p.muted,12,500,'letter-spacing=".6"');
         if(on("counts"))b+=text(x+cw-14,y+23,String(g.items.length),p.muted,12,550,'text-anchor="end"')
       }
       let cy=y+header;
@@ -565,7 +590,7 @@ function kanban(d,p,opts){
         const h=on("details")&&item.detail?50:32,c=layoutColor(d,{...item,color:item.color||g.color,status:item.status||g.status},p,p[statuses[item.status||g.status][1]]);
         if(on("frame"))b+=rect(x+8,cy,cw-16,h,p.card,p.border,7);
         let lx=x+20;
-        if(on("status")){b+=circle(lx+4,cy+16,5,"none",c)+circle(lx+4,cy+16,2,c);lx+=18}
+        if(on("status")){b+=circle(lx+5,cy+16,7,"none",c)+statusMark(lx+5,cy+16,item.status||g.status,c,.67);lx+=21}
         const icon=on("icons")&&item.icon;
         if(icon)b+=text(x+cw-18,cy+21,fit(item.icon,25,12),c,12,550,'text-anchor="end"');
         b+=text(lx,cy+21,fit(item.label,x+cw-lx-(icon?49:18),14),p.ink,14,500);
@@ -578,7 +603,7 @@ function kanban(d,p,opts){
   return svgRoot(w,y+10,p,b,d.title,opts);
 }
 function resources(d,p,opts){
-  const on=k=>d.visible.has(k),cols=Math.min(3,d.lanes.length),cw=264,gap=14,w=48+cols*cw+(cols-1)*gap;
+  const on=k=>d.visible.has(k),cols=Math.min(3,d.lanes.length),cw=280,gap=14,w=48+cols*cw+(cols-1)*gap;
   let y=on("title")?55:24,b=layoutHeader(d,p,w);
   for(let k=0;k<d.lanes.length;k+=cols){
     const row=d.lanes.slice(k,k+cols),header=on("headers")?40:10,ih=on("details")?58:43;
@@ -587,7 +612,7 @@ function resources(d,p,opts){
       const x=24+i*(cw+gap);
       if(on("frame"))b+=rect(x,y,cw,height,p.card,p.border,12);
       if(on("headers")){
-        b+=text(x+14,y+25,fit(g.label.toUpperCase(),cw-(on("counts")?45:28),12),layoutColor(d,g,p,p.muted),12,600);
+        b+=text(x+14,y+25,fit(g.label.toUpperCase(),cw-(on("counts")?45:28),12),layoutColor(d,g,p,p.muted),12,500,'letter-spacing=".35"');
         if(on("counts"))b+=text(x+cw-14,y+25,String(g.items.length),p.muted,12,500,'text-anchor="end"')
       }
       if(on("items"))g.items.forEach((item,j)=>{
