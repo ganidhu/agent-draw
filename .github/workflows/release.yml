@@ -10,7 +10,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             platform: linux-x86_64
             checksum: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
           - os: macos-15
@@ -37,6 +37,12 @@ jobs:
           blood test
           node --test renderer/design.test.mjs
           blood build . -o "$RUNNER_TEMP/draw" --release
+      - name: Keep the Linux glibc requirement at 2.34
+        if: runner.os == 'Linux'
+        run: |
+          needed="$(objdump -T "$RUNNER_TEMP/draw" | grep -oE 'GLIBC_[0-9.]+' | cut -d_ -f2 | sort -Vu | tail -1)"
+          echo "Needs glibc $needed"
+          test "$(printf '%s\n' "$needed" 2.34 | sort -V | tail -1)" = 2.34
       - name: Package, install and smoke test
         run: |
           sh scripts/package-prebuilt.sh ${{ matrix.platform }} "$RUNNER_TEMP/draw" "$RUNNER_TEMP/out"
