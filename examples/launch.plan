@@ -1,0 +1,5 @@
+plan: Launch video test
+row: Switch to a business account | state=done | tag=Client
+row: Connect it to the workspace | tag=Client
+row: Download video and cover | tag=Agent
+row: Post and collect live links | tag=Agent

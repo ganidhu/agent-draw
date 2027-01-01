@@ -1,0 +1,11 @@
+decision: Recommended setup
+per: month
+group: Server
+option: Lightsail Large, 8 GB | price=44 | detail=Runs everything as it is now | selected=yes
+option: Lightsail Medium, 4 GB | price=24 | warn=You lose Elasticsearch
+group: Android phone
+option: GeeLark | price=5 | approx=yes | detail=Scheduler and API | selected=yes
+option: DuoPlus | price=3 | approx=yes | detail=Needs more custom work
+option: VMOS Cloud | price=4.99 | detail=Flat price
+option: Self-host on EC2 t4g.medium | price=31 | approx=yes | detail=Separate ARM box
+risk: TikTok bans automated scripts. The client's account is at risk, so test on a spare account first.

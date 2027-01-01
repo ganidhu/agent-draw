@@ -103,7 +103,7 @@ pub fn build() -> blood_cli.App<Action> {
             .{ name: "padding", value: .Uint64(32), usage: "flowchart horizontal padding in pixels (0–200)" },
             .{ name: "transparent", value: .Bool(false), usage: "export a transparent png or svg background" },
             .{ name: "bg", value: .String(""), usage: "override the background color" },
-            .{ name: "lang", aliases: ["l"], value: .String("auto"), usage: "input format: auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, checklist" },
+            .{ name: "lang", aliases: ["l"], value: .String("auto"), usage: "input format: auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, checklist, research, decision, update, verdict, plan, draft, approval, changes, evidence, handoff, fit, blast, uptime, heatmap, funnel, week, build, tracker, correction" },
             .{ name: "source", aliases: ["f"], value: .String(""), usage: "read the diagram from `FILE`" },
             .{ name: "mermaid", value: .Bool(false), usage: "print the compiled Mermaid instead of rendering an image" },
             .{ name: "guide", value: .Bool(false), usage: "print the draw DSL cheat sheet" },
@@ -697,14 +697,14 @@ fn is_mermaid_keyword(word: str) -> bool {
 }
 
 fn native_mode(lang: str) -> bool {
-    lang == "board" || lang == "treemap" || lang == "table" || lang == "delegation" || lang == "tree" || lang == "kanban" || lang == "resources" || lang == "checklist"
+    lang == "board" || lang == "treemap" || lang == "table" || lang == "delegation" || lang == "tree" || lang == "kanban" || lang == "resources" || lang == "checklist" || lang == "research" || lang == "decision" || lang == "update" || lang == "verdict" || lang == "plan" || lang == "draft" || lang == "approval" || lang == "changes" || lang == "evidence" || lang == "handoff" || lang == "fit" || lang == "blast" || lang == "uptime" || lang == "heatmap" || lang == "funnel" || lang == "week" || lang == "build" || lang == "tracker" || lang == "correction"
 }
 
 /// detect_lang picks mermaid or draw from the flag, extension, or source.
 fn detect_lang(lang_flag: str, path: str, source: str) -> Result<str, str> {
     if lang_flag != "auto" && !lang_flag.is_empty() {
         if lang_flag == "mermaid" || lang_flag == "draw" || native_mode(lang_flag) { return .Ok(lang_flag.clone()) }
-        return .Err("unknown language \"${lang_flag}\"; use auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, or checklist")
+        return .Err("unknown language \"${lang_flag}\"; use auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, checklist, research, decision, update, verdict, plan, draft, approval, changes, evidence, handoff, fit, blast, uptime, heatmap, funnel, week, build, tracker, correction")
     }
     if !path.is_empty() {
         let ext = lower_ascii(extension(path))
@@ -724,6 +724,25 @@ fn detect_lang(lang_flag: str, path: str, source: str) -> Result<str, str> {
         if line.starts_with("kanban:") { return .Ok("kanban") }
         if line.starts_with("resources:") { return .Ok("resources") }
         if line.starts_with("checklist:") { return .Ok("checklist") }
+        if line.starts_with("research:") { return .Ok("research") }
+        if line.starts_with("decision:") { return .Ok("decision") }
+        if line.starts_with("update:") { return .Ok("update") }
+        if line.starts_with("verdict:") { return .Ok("verdict") }
+        if line.starts_with("plan:") { return .Ok("plan") }
+        if line.starts_with("draft:") { return .Ok("draft") }
+        if line.starts_with("approval:") { return .Ok("approval") }
+        if line.starts_with("changes:") { return .Ok("changes") }
+        if line.starts_with("evidence:") { return .Ok("evidence") }
+        if line.starts_with("handoff:") { return .Ok("handoff") }
+        if line.starts_with("fit:") { return .Ok("fit") }
+        if line.starts_with("blast:") { return .Ok("blast") }
+        if line.starts_with("uptime:") { return .Ok("uptime") }
+        if line.starts_with("heatmap:") { return .Ok("heatmap") }
+        if line.starts_with("funnel:") { return .Ok("funnel") }
+        if line.starts_with("week:") { return .Ok("week") }
+        if line.starts_with("build:") { return .Ok("build") }
+        if line.starts_with("tracker:") { return .Ok("tracker") }
+        if line.starts_with("correction:") { return .Ok("correction") }
         let (word, _) = first_word(line)
         if is_mermaid_keyword(word) { return .Ok("mermaid") }
         return .Ok("draw")
@@ -1129,6 +1148,41 @@ Checklist (independent tasks):
   task: Verify export | status=running
   task: Publish | status=blocked | detail=Await approval
 
+Research (live progress; re-render as steps finish):
+  research: Sizing the server
+  step: Memory | status=passed | meter=3.5/8 | unit=GB
+  step: Prices | status=running
+
+Decision (one selected=yes per group; total is computed):
+  decision: Recommended setup
+  per: month
+  group: Server
+  option: Large | price=44 | selected=yes
+  option: Medium | price=24 | warn=Less memory
+  risk: Test on a spare account
+
+Message cards (update, verdict, plan, draft), blocks shown in order:
+  update: Budget doc
+  hero: $1,200 | pending
+  row: Added March | value=$200 | state=done
+  months: Jan | 6 | $200
+  note: Others can already see this
+  next: Reply go to rename it
+Row states: done, running, yes, no, warn, todo. Also: section, text, tag=, detail=.
+
+More cards (same title, section, note, next lines):
+  approval, handoff   row: Label | detail=.. | state=..
+  changes             row: Memory | was=4 GB | value=8 GB
+  evidence            row: Claim | detail=Source | tag=Checked | tone=good
+  fit                 need: 3.5 | GB   then option: Large | 8
+  blast               center: API   direct: Web   indirect: Billing
+  uptime              service: API | ....!..x
+  heatmap             cols: 9a | 1p   then row: Mon | 2 7
+  funnel              stage: Visited | 1200
+  week                event: Mon | 09:00-10:30 | Review
+  build, tracker      row: Label | state=done|running|todo
+  correction          was: Old statement   then now: Right statement
+
 Shapes: box, rounded, stadium, diamond, cylinder, hexagon, circle, subroutine
 Tones:  accent, good, warn, danger, info, muted
 Arrows: -> solid, -.-> dotted, ==> thick, <-> both, --- open
@@ -1149,7 +1203,10 @@ Options:
   --show LIST           opt in to native components (comma-separated; all or none)
   --hide LIST           remove native components (comma-separated)
   --bg COLOR            override background color
-  -l, --lang L          auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, checklist
+  -l, --lang L          auto, mermaid, draw, board, treemap, table, delegation, tree, kanban, resources, checklist,
+                        research, decision, update, verdict, plan, draft,
+                        approval, changes, evidence, handoff, fit, blast, uptime, heatmap, funnel, week,
+                        build, tracker, correction
   -f, --source FILE     read from file (or pass it positionally)
   --mermaid             print compiled Mermaid and exit
   guide                 show this guide
@@ -1257,6 +1314,10 @@ test "language detection and extensions" {
     assert detect_lang("auto", "", "kanban\n  section Done") == .Ok("mermaid")
     assert detect_lang("auto", "/tmp/a.resources", "") == .Ok("resources")
     assert detect_lang("auto", "", "checklist: Tasks") == .Ok("checklist")
+    assert detect_lang("auto", "", "correction: Fix") == .Ok("correction")
+    assert detect_lang("auto", "/tmp/a.tracker", "") == .Ok("tracker")
+    assert detect_lang("auto", "", "research: Sizing") == .Ok("research")
+    assert detect_lang("auto", "/tmp/a.decision", "") == .Ok("decision")
     assert extension("/tmp/a.draw") == "draw"
     assert extension("/tmp/dir.name/a") == ""
     assert default_output_for("/tmp/arch.draw") == "/tmp/arch.png"

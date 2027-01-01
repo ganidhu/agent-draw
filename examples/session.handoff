@@ -1,0 +1,8 @@
+handoff: Where things stand
+section: Done
+row: Server sized | state=done
+section: Not done
+row: Load test | state=todo
+section: Watch out
+row: Disk is nearly full | state=warn
+next: Run the load test

@@ -1,0 +1,11 @@
+update: Team budget doc
+hero: $1,200 | pending over 3 months
+section: Changed
+row: Added a March row | detail=Marked pending | value=$400 | state=done
+section: Repayment
+months: Jan | 6 | $200
+section: Check
+row: Title still says January to February | state=warn
+row: Anyone at the company can view it | state=warn
+note: The client has the link, so they see edits live.
+next: Reply go to rename the title

@@ -1,0 +1,5 @@
+funnel: Signup funnel
+stage: Visited | 12700
+stage: Signed up | 3800
+stage: Created a project | 1900
+stage: Paid | 320

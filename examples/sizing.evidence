@@ -1,0 +1,4 @@
+evidence: How sure are we?
+row: Peak memory is 3.5 GB | detail=Measured on the server | tag=Checked | tone=good
+row: 4 GB works without search | detail=From typical usage | tag=Inferred | tone=warn
+row: Price is unchanged | detail=Page not opened | tag=Unverified
