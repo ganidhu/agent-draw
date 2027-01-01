@@ -71,7 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="$(sed -n 's/^ *version: "\(.*\)",$/\1/p' package.blood)"
-          test -n "$version"
+          version="$(sed -n 's/^ *version: "\([0-9.]*\)".*/\1/p' package.blood)"
+          test -n "$version" || { echo "No version found in package.blood" >&2; exit 1; }
           (cd dist && sha256sum agent-draw-*.tar.gz > SHA256SUMS.txt)
           gh release create "v$version" dist/* --target "$GITHUB_SHA" --title "Agent Draw $version" --generate-notes
