@@ -1,6 +1,6 @@
 Package {
     name: "agent_draw"
-    version: "0.2.1"
+    version: "0.3.0"
     entry: "agent_draw.main"
     deps: [Dep { name: "blood_cli", source: .Git { url: "https://github.com/aperturerobotics/blood-cli.git", rev: "195a945201279273b8f2ed961a597d071dcd790c" } }]
 }

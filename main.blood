@@ -111,7 +111,7 @@ pub fn build() -> blood_cli.App<Action> {
             .{ name: "hide", value: .String(""), usage: "hide native mode components (comma separated)" },
         ],
     })
-    app.version = "0.2.1"
+    app.version = "0.3.0"
     app
 }
 
@@ -960,7 +960,7 @@ priv fn render(context: blood_cli.Context) needs { std.sys.Env, std.sys.Stdio, s
     }
     if pos_now.len() == 1 && pos_now[0] == "update" && !context.is_set("source") {
         let renderer = renderer_path()
-        let cmd = std.sys.argv_command(["node", renderer, "--update", "0.2.1"])
+        let cmd = std.sys.argv_command(["node", renderer, "--update", "0.3.0"])
         cmd.stdout = .Capture
         cmd.stderr = .Capture
         let output = try { std.sys.Process.run_status(cmd)? } catch {
