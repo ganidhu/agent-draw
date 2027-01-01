@@ -1,0 +1,6 @@
+research: Sizing a client's server
+step: Memory | status=passed | detail=Typical 2.4 GB, peak 3.5 GB | meter=3.5/8 | unit=GB
+step: Disk | status=passed | detail=App 12 GB, your data 170 MB
+step: Ports | status=passed | detail=SSH only, via Cloudflare Tunnel
+step: AWS prices | status=running
+step: Cloud phones

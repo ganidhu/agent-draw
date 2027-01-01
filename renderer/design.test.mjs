@@ -79,8 +79,8 @@ test("all native modes share dark default, explicit light overrides",()=>{
   for(const [src,mode] of [[board,"board"],[map,"treemap"],[table,"table"]]){
     const plain=src.replace(/^theme:.*\n/m,"");
     assert.equal(parseDesign(plain,mode).theme,"dark");
-    assert.match(renderDesign(plain,mode).svg,/fill="#141414"/);
-    assert.match(renderDesign(plain,mode,{theme:"light"}).svg,/fill="#f5f5f6"/);
+    assert.match(renderDesign(plain,mode).svg,/fill="#19191b"/);
+    assert.match(renderDesign(plain,mode,{theme:"light"}).svg,/fill="#f4f4f5"/);
   }
 });
 
@@ -134,7 +134,7 @@ test("four new layouts render both themes with finite geometry",()=>{
       assert.ok(result.width>0&&result.height>0,mode);
       assert.match(result.svg,/Viyana/);
       assert.doesNotMatch(result.svg,/NaN|undefined|Infinity/);
-      assert.match(result.svg,new RegExp(theme==="dark"?"#141414":"#f5f5f6"));
+      assert.match(result.svg,new RegExp(theme==="dark"?"#19191b":"#f4f4f5"));
       const bare=renderDesign(source,mode,{hide:"all"}).svg;
       assert.doesNotMatch(bare,/<text |<path d=/);
     }
@@ -184,8 +184,8 @@ test("workflow connections reflect status without overstating incomplete links",
   const src="board: Demo\nstep a | A | status=passed\nstep b | B | status=passed\nstep c | C | status=next\nstep d | D | status=idle\na -> b -> c -> d";
   const rich=renderDesign(src,"board",{show:"status"}).svg;
   const getStroke=(svg,from,to)=>svg.match(new RegExp('<path d="[^"]+" stroke="([^"]+)"[^>]*><title>'+from+' → '+to+'</title>'))?.[1];
-  assert.equal(getStroke(rich,"a","b"),"#72d39a");
-  assert.equal(getStroke(rich,"b","c"),"#b59ae7");
+  assert.equal(getStroke(rich,"a","b"),"#45d483");
+  assert.equal(getStroke(rich,"b","c"),"#a49bff");
   assert.notEqual(getStroke(rich,"c","d"),"#508cc4");
   assert.equal(getStroke(renderDesign(src,"board").svg,"a","b"),"#508cc4");
 });
@@ -256,4 +256,68 @@ test("native horizontal flow aligns simple DAGs, keeps direction, and preserves 
   assert.equal(renderSimpleHorizontalFlow(src+"\n  subgraph X"),null);
   assert.equal(renderSimpleHorizontalFlow(src+"\n  d --> a"),null);
   assert.equal(renderSimpleHorizontalFlow(src+"\n  a --> d"),null);
+});
+
+const setup=fs.readFileSync(new URL("../examples/server-setup.decision",import.meta.url),"utf8");
+const sizing=fs.readFileSync(new URL("../examples/server-sizing.research",import.meta.url),"utf8");
+test("decision derives its total from the selected options",()=>{
+  assert.match(renderDesign(setup,"decision").svg,/>~\$49</);
+  const cheap=setup.replace(/ \| selected=yes/g,"").replace(/(Medium.*)/,"$1 | selected=yes").replace(/(DuoPlus.*)/,"$1 | selected=yes");
+  assert.match(renderDesign(cheap,"decision").svg,/>~\$27</);
+  assert.match(renderDesign("decision: D\ngroup: G\noption: A | price=4.99 | selected=yes","decision").svg,/>\$4\.99</);
+});
+test("decision requires one selection per group and valid prices",()=>{
+  assert.throws(()=>parseDesign("decision: D\ngroup: G\noption: A | price=1","decision"),/line 2.*exactly one/);
+  assert.throws(()=>parseDesign("decision: D\ngroup: G\noption: A | price=x","decision"),/line 3/);
+  assert.throws(()=>parseDesign("decision: D\noption: A | price=1","decision"),/group first/);
+});
+test("research shows meters and rejects impossible ones",()=>{
+  const {svg}=renderDesign(sizing,"research");
+  assert.match(svg,/3\.5 \/ 8 GB/);assert.match(svg,/data-status-mark="running"/);assert.doesNotMatch(svg,/NaN|undefined/);
+  assert.throws(()=>parseDesign("research: R\nstep: A | meter=9/8","research"),/line 2/);
+});
+test("pop-up cards are transparent around the shell unless a background is given",()=>{
+  for(const [src,mode] of [[setup,"decision"],[sizing,"research"]]){
+    assert.match(renderDesign(src,mode).svg,/<\/defs><rect x="0" y="0"[^>]*fill="none"/);
+    assert.match(renderDesign(src,mode,{bg:"#123456"}).svg,/fill="#123456"/);
+  }
+});
+test("every native mode shares the shell, and hiding the frame removes it",()=>{
+  for(const [src,mode] of [[board,"board"],[map,"treemap"],[table,"table"]]){
+    assert.match(renderDesign(src,mode).svg,/url\(#lift\)/);
+    assert.doesNotMatch(renderDesign(src,mode,{hide:"frame"}).svg,/url\(#lift\)/);
+  }
+});
+test("message cards render every example and validate their lines",()=>{
+  for(const [file,mode] of [["docs.update","update"],["launch.verdict","verdict"],["launch.plan","plan"],["reply.draft","draft"]]){
+    const src=fs.readFileSync(new URL("../examples/"+file,import.meta.url),"utf8");
+    for(const theme of ["dark","light"])assert.doesNotMatch(renderDesign(src,mode,{theme}).svg,/NaN|undefined|Infinity/);
+  }
+  assert.match(renderDesign("update: U\nmonths: Nov | 3 | $1","update").svg,/>Nov<[\s\S]*>Dec<[\s\S]*>Jan</);
+  assert.throws(()=>parseDesign("verdict: V\nrow: A | state=maybe","verdict"),/line 2/);
+  assert.throws(()=>parseDesign("update: U\nmonths: Foo | 3 | $1","update"),/line 2/);
+});
+test("the ten new cards render, compute their values and reject bad input",()=>{
+  const out={};
+  for(const [file,mode] of [["cleanup.approval","approval"],["upgrade.changes","changes"],["sizing.evidence","evidence"],["session.handoff","handoff"],["memory.fit","fit"],["login.blast","blast"],["services.uptime","uptime"],["traffic.heatmap","heatmap"],["signup.funnel","funnel"],["sprint.week","week"]]){
+    const src=fs.readFileSync(new URL("../examples/"+file,import.meta.url),"utf8");
+    for(const theme of ["dark","light"]){out[mode]=renderDesign(src,mode,{theme}).svg;assert.doesNotMatch(out[mode],/NaN|undefined|Infinity/,mode)}
+  }
+  assert.match(out.fit,/4\.5 GB spare[\s\S]*0\.5 GB spare[\s\S]*1\.5 GB short/);
+  assert.match(out.funnel,/70% lost[\s\S]*50% lost[\s\S]*83% lost/);
+  assert.match(out.uptime,/29 of 30 days ok/);assert.match(out.uptime,/28 of 30 days ok/);
+  assert.equal((out.week.match(/data-clash="true"/g)||[]).length,2);
+  assert.match(out.week,/Wed 11:00: Review overlaps Interview/);
+  for(const [mode,line] of [["fit","option: A | x"],["funnel","stage: A | 1\nstage: B | 2"],["heatmap","row: A | 1"],["week","event: Mon | 10:00-09:00 | A"],["uptime","service: A | ?"],["blast","center: A"],["changes","row: A | was=1"]])
+    assert.throws(()=>parseDesign(mode+": T\n"+line,mode),new RegExp("line|requires"),mode);
+});
+test("build, tracker and correction cards render and validate",()=>{
+  const out={};
+  for(const [file,mode] of [["release.build","build"],["client.tracker","tracker"],["audio.correction","correction"]]){
+    out[mode]=renderDesign(fs.readFileSync(new URL("../examples/"+file,import.meta.url),"utf8"),mode).svg;
+    assert.doesNotMatch(out[mode],/NaN|undefined|Infinity/);
+  }
+  assert.match(out.build,/data-status-mark="running"/);assert.match(out.tracker,/1 of 4 done/);
+  assert.match(out.correction,/line-through[\s\S]*Now correct/);
+  assert.throws(()=>parseDesign("correction: C\nwas: A","correction"),/requires now/);
 });

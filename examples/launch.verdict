@@ -1,0 +1,6 @@
+verdict: Can we post the launch video today?
+hero: Not yet | One account is not connected
+row: Post video, caption and cover | state=yes
+row: Pick library music | detail=Picker exists but is untested | state=warn
+row: Client account is not connected | state=no
+next: Ask the client to connect it

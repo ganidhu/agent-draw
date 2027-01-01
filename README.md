@@ -4,7 +4,7 @@ A Blood CLI for agents that turns Mermaid or the compact **draw DSL** into an ex
 
 - Accepts any Mermaid diagram as-is.
 - Adds a terse DSL for system maps: zones, nodes, shapes, tones, and typed arrows.
-- Includes eight native SVG design modes: workflow boards, proportional treemaps, grouped tables, delegation maps, agent trees, Kanban boards, resource grids and checklists. No Mermaid dependency for native modes.
+- Includes twenty-seven native SVG design modes: workflow boards, proportional treemaps, grouped tables, delegation maps, agent trees, Kanban boards, resource grids, checklists, research progress, decision cards and four agent message cards (update, verdict, plan, draft), plus approval, changes, evidence, handoff, fit, blast, uptime, heatmap, funnel, week, build, tracker, correction cards. No Mermaid dependency for native modes.
 - Exports `.png`, `.svg`, or `.pdf` with light/dark themes using compact card layouts, subtle borders, high-contrast typography, restrained status tints, and blue connectors. Original Mermaid input stays supported.
 - `draw guide` prints the cheat sheet, `draw --mermaid` prints the compiled Mermaid.
 
@@ -31,11 +31,11 @@ If `-o` is omitted, the output is written next to the input file with a `.png` e
 | `--tall` | Force top-to-bottom layout |
 | `--wide` | Keep an intentionally wide Mermaid/draw flowchart |
 | `--padding N` | Flowchart side padding, 0–200 logical pixels (default 32) |
-| `--transparent` | Transparent background |
+| `--transparent` | Transparent background (always on for native modes unless `--bg` is set) |
 | `--show LIST` | Enable named native-mode components (comma-separated; all or none) |
 | `--hide LIST` | Disable named native-mode components after other visibility choices |
 | `--bg COLOR` | Override background color |
-| `-l, --lang L` | `auto`, `mermaid`, `draw`, `board`, `treemap`, `table`, `delegation`, `tree`, `kanban`, `resources`, or `checklist` |
+| `-l, --lang L` | `auto`, `mermaid`, `draw`, `board`, `treemap`, `table`, `delegation`, `tree`, `kanban`, `resources`, `checklist`, `research`, `decision`, `update`, `verdict`, `plan`, `draft`, `approval`, `changes`, `evidence`, `handoff`, `fit`, `blast`, `uptime`, `heatmap`, `funnel`, `week`, `build`, `tracker`, `correction` |
 | `-f, --source FILE` | Read the diagram from a file |
 | `--mermaid` | Print compiled Mermaid instead of rendering (draw/Mermaid only) |
 | `--guide` | Print the DSL cheat sheet |

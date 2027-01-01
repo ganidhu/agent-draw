@@ -1,0 +1,7 @@
+heatmap: Requests by hour
+cols: 6a | 9a | 12p | 3p | 6p | 9p
+row: Mon | 2 8 20 24 12 3
+row: Tue | 3 12 26 30 15 5
+row: Wed | 4 14 31 36 18 7
+row: Thu | 3 11 25 29 14 4
+row: Fri | 1 7 18 20 9 2

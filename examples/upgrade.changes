@@ -1,0 +1,4 @@
+changes: Server upgrade
+row: Plan | was=Medium | value=Large
+row: Memory | was=4 GB | value=8 GB
+row: Monthly cost | was=$24 | value=$44

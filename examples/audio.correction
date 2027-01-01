@@ -1,0 +1,4 @@
+correction: Audio picker
+was: We cannot pick a song through the system.
+now: Our build does have an audio picker. It has never been tested.
+note: Test it on a spare account before relying on it.

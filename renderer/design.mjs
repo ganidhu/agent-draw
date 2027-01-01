@@ -64,6 +64,9 @@ const components={
   delegation:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","avatars","icons","status","details","progress","colors"]},
   tree:{defaults:["title","frame","labels","connectors"],all:["title","frame","labels","connectors","icons","status","details","progress","colors"]},
   kanban:{defaults:["title","frame","headers","rows"],all:["title","frame","headers","rows","counts","status","details","icons","colors"]},
+  research:{defaults:["title","frame","rows","icons","details","meters"],all:["title","frame","rows","icons","details","meters"]},
+  decision:{defaults:["title","frame","total","options","details","warnings","risk"],all:["title","frame","total","options","details","warnings","risk"]},
+  ...Object.fromEntries(["update","verdict","plan","draft","approval","changes","evidence","handoff","fit","blast","uptime","heatmap","funnel","week","build","tracker","correction"].map(k=>[k,{defaults:["title","frame","blocks"],all:["title","frame","blocks"]}])),
   resources:{defaults:["title","frame","headers","items","labels"],all:["title","frame","headers","items","labels","icons","details","colors","counts"]},
   board:{defaults:["title","frame","connectors","labels"],all:["title","frame","connectors","labels","icons","status","progress","details","agents","timings","metadata","chips","avatars","highlights","dividers"]},
   treemap:{defaults:["title","frame","tiles","labels","values","borders"],all:["title","frame","tiles","labels","values","categories","colors","total","borders"]},
@@ -80,7 +83,7 @@ function setVisibility(d,operation,list,line){
     operation==="show"?d.visible.add(name):d.visible.delete(name);
   }
 }
-const extraModes=new Set(["delegation","tree","kanban","resources","checklist"]);
+const extraModes=new Set(["delegation","tree","kanban","resources","checklist","research","decision","update","verdict","plan","draft","approval","changes","evidence","handoff","fit","blast","uptime","heatmap","funnel","week","build","tracker","correction"]);
 function layoutAttrs(fields,n,allowed){
   const at=attributes(fields,n,allowed);
   for(const [key,v] of Object.entries(at))required(v,n,key);
@@ -90,6 +93,9 @@ function layoutAttrs(fields,n,allowed){
   return {...at,progress:at.progress===undefined?null:Number(at.progress)};
 }
 function layoutLine(d,s,key,rest,n){
+  if(briefModes.has(d.type))return briefLine(d,key,rest,n);
+  if(d.type==="research")return researchLine(d,key,rest,n);
+  if(d.type==="decision")return decisionLine(d,key,rest,n);
   if(d.type==="checklist"){
     if(key!=="task"&&key!=="item")bad(n,"use task: Label | status=passed");
     if(d.items.length>=120)bad(n,"max 120 tasks");
@@ -137,7 +143,138 @@ function layoutLine(d,s,key,rest,n){
   }
   bad(n,"unexpected "+d.type+" directive");
 }
+function quantity(v,n,label){
+  if(!/^\d+(?:\.\d{1,2})?$/.test(v)||Number(v)>1e12)bad(n,label+" must be a plain number with at most two decimals");
+  return Number(v);
+}
+function researchLine(d,key,rest,n){
+  if(key!=="step")bad(n,"use step: Label | status=passed");
+  if(d.items.length>=40)bad(n,"max 40 steps");
+  const [label,...fields]=parts(rest),at=attributes(fields,n,["status","detail","meter","unit"]);
+  for(const v of Object.values(at))required(v,n,"attribute");
+  const status=at.status||"idle";if(!Object.hasOwn(statuses,status))bad(n,"invalid status "+status);
+  let meter=null;
+  if(at.meter!==undefined){
+    const [value,max,...extra]=at.meter.split("/");
+    if(max===undefined||extra.length)bad(n,"meter uses used/capacity, e.g. meter=3.5/8");
+    meter={value:quantity(value,n,"meter"),max:quantity(max,n,"meter")};
+    if(!meter.max||meter.value>meter.max)bad(n,"meter value must be between 0 and a positive capacity");
+  }else if(at.unit)bad(n,"unit requires meter");
+  d.items.push({label:required(label,n,"step label"),status,detail:at.detail||"",meter,unit:at.unit||""});
+}
+function decisionLine(d,key,rest,n){
+  if(key==="currency"){
+    if(d.currency)bad(n,"duplicate currency");
+    if(!/^[A-Z]{3}$/.test(rest))bad(n,"currency must be an ISO code");
+    d.currency=rest;return;
+  }
+  if(key==="per"||key==="risk"){
+    if(d[key])bad(n,"duplicate "+key);
+    d[key]=required(rest,n,key);return;
+  }
+  if(key==="group"){
+    if(d.lanes.length>=8)bad(n,"max 8 groups");
+    d.lanes.push({label:required(rest,n,"group label"),items:[],line:n});return;
+  }
+  if(key!=="option")bad(n,"unexpected decision directive");
+  const group=d.lanes.at(-1);if(!group)bad(n,"define a group first");
+  if(group.items.length>=8)bad(n,"max 8 options per group");
+  const [label,...fields]=parts(rest),at=attributes(fields,n,["price","approx","detail","warn","selected"]);
+  for(const v of Object.values(at))required(v,n,"attribute");
+  for(const k of ["approx","selected"])if(at[k]!==undefined&&!["yes","no"].includes(at[k]))bad(n,k+" must be yes or no");
+  if(at.price===undefined)bad(n,"missing price");
+  group.items.push({label:required(label,n,"option label"),cents:Math.round(quantity(at.price,n,"price")*100),approx:at.approx==="yes",selected:at.selected==="yes",detail:at.detail||"",warn:at.warn||""});
+}
+// Agent message cards: ordered blocks, shown in the order written.
+const briefModes=new Set(["update","verdict","plan","draft","approval","changes","evidence","handoff","fit","blast","uptime","heatmap","funnel","week","build","tracker","correction"]);
+// Chart-like modes accept their own directives besides title, section, note and next.
+const chartKeys={fit:["need","option"],blast:["center","direct","indirect"],uptime:["service"],heatmap:["cols","row"],funnel:["stage"],week:["event"],correction:["was","now"]};
+const DAYS=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const tones={good:"green",warn:"amber",bad:"red",info:"blue",muted:"muted"};
+function count(v,n,label){
+  if(!/^\d+(?:\.\d+)?$/.test(v||"")||Number(v)>1e12)bad(n,label+" must be a plain non-negative number");
+  return Number(v);
+}
+function clock(v,n){
+  const m=/^([01]?\d|2[0-4]):([0-5]\d)$/.exec(v);
+  if(!m||Number(m[1])*60+Number(m[2])>1440)bad(n,"use 24-hour times, e.g. 09:00-10:30");
+  return Number(m[1])*60+Number(m[2]);
+}
+function chartLine(d,key,rest,n){
+  const a=parts(rest),has=k=>d.items.some(b=>b.kind===k),of=k=>d.items.filter(b=>b.kind===k).length;
+  const need=(len,use)=>{if(a.length<len[0]||a.length>len[1]||!a[0])bad(n,use)};
+  if(key==="need"){need([2,3],"need: 3.5 | GB | caption");if(has(key))bad(n,"duplicate need");d.items.push({kind:key,value:count(a[0],n,"need"),unit:required(a[1],n,"unit"),text:a[2]||""})}
+  else if(key==="option"){need([2,2],"option: Label | 8");if(of(key)>=12)bad(n,"max 12 options");d.items.push({kind:key,text:a[0],value:count(a[1],n,"capacity")})}
+  else if(key==="center"){need([1,1],"center: Label");if(has(key))bad(n,"duplicate center");d.items.push({kind:key,text:a[0]})}
+  else if(key==="direct"||key==="indirect"){need([1,1],key+": Label");if(of(key)>=8)bad(n,"max 8 "+key+" items");d.items.push({kind:key,text:a[0]})}
+  else if(key==="service"){
+    need([2,2],"service: Label | ....!..x (. ok, ! degraded, x down, - no data)");
+    const days=a[1].replace(/\s/g,"");
+    if(!/^[.!x-]{1,90}$/.test(days))bad(n,"days use . ! x - (1 to 90)");
+    if(of(key)>=12)bad(n,"max 12 services");d.items.push({kind:key,text:a[0],days});
+  }else if(key==="cols"){need([2,16],"cols: A | B | C (2-16)");if(has(key))bad(n,"duplicate cols");d.items.push({kind:key,names:a})}
+  else if(key==="row"){
+    const head=d.items.find(b=>b.kind==="cols");if(!head)bad(n,"define cols before rows");
+    const values=(a[1]||"").split(/[\s,]+/).filter(Boolean).map(v=>count(v,n,"cell"));
+    if(values.length!==head.names.length)bad(n,"row needs "+head.names.length+" values");
+    if(of("cells")>=20)bad(n,"max 20 rows");d.items.push({kind:"cells",text:required(a[0],n,"row label"),values});
+  }else if(key==="stage"){
+    need([2,2],"stage: Label | 1200");const value=count(a[1],n,"stage value");
+    const last=d.items.filter(b=>b.kind===key).at(-1);
+    if(last&&value>last.value)bad(n,"funnel stages cannot grow");
+    if(of(key)>=10)bad(n,"max 10 stages");d.items.push({kind:key,text:a[0],value});
+  }else if(key==="was"||key==="now"){
+    if(has(key))bad(n,"duplicate "+key);d.items.push({kind:key,text:required(rest,n,key)});
+  }else{
+    need([3,3],"event: Mon | 09:00-10:30 | Label");
+    const day=DAYS.indexOf(a[0]),times=a[1].split("-");
+    if(day<0||times.length!==2)bad(n,"event: Mon | 09:00-10:30 | Label");
+    const from=clock(times[0].trim(),n),to=clock(times[1].trim(),n);
+    if(to<=from)bad(n,"event must end after it starts");
+    if(of("event")>=40)bad(n,"max 40 events");d.items.push({kind:"event",day,from,to,text:required(a[2],n,"event label")});
+  }
+}
+const rowStates={done:["passed","blue"],yes:["passed","green"],no:["failed","red"],warn:["blocked","amber"],todo:[null,"muted"],running:["running","blue"]};
+const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function briefLine(d,key,rest,n){
+  if(d.items.length>=60)bad(n,"max 60 lines");
+  if(chartKeys[d.type]?.includes(key))return chartLine(d,key,rest,n);
+  if(["section","note","next","text"].includes(key)){d.items.push({kind:key,text:required(rest,n,key)});return}
+  const [first,...fields]=parts(rest);
+  if(key==="hero"){
+    if(fields.length>1)bad(n,"hero: Value | caption");
+    d.items.push({kind:key,text:required(first,n,"hero value"),caption:fields[0]||""});return;
+  }
+  if(key==="months"){
+    const [count,each,...extra]=fields,start=MONTHS.indexOf(first);
+    if(start<0||!/^\d{1,2}$/.test(count||"")||Number(count)<1||Number(count)>24||extra.length)bad(n,"months: Jan | 10 | $300 (1-24 months)");
+    d.items.push({kind:key,start,count:Number(count),each:required(each,n,"amount per month")});return;
+  }
+  if(key==="row"){
+    const at=attributes(fields,n,["detail","value","state","tag","was","tone"]);
+    if(at.tone&&!Object.hasOwn(tones,at.tone))bad(n,"tone must be "+Object.keys(tones).join(", "));
+    if(at.was&&!at.value)bad(n,"was requires value");
+    for(const v of Object.values(at))required(v,n,"attribute");
+    if(at.state&&!Object.hasOwn(rowStates,at.state))bad(n,"state must be "+Object.keys(rowStates).join(", "));
+    d.items.push({kind:key,text:required(first,n,"row label"),detail:at.detail||"",value:at.value||"",state:at.state||"",tag:at.tag||"",was:at.was||"",tone:at.tone||""});return;
+  }
+  bad(n,"use hero, section, row, months, text, note or next"+(chartKeys[d.type]?", or "+chartKeys[d.type].join(", "):""));
+}
 function validateLayout(d){
+  if(briefModes.has(d.type)){
+    if(!d.items.length)throw new Error(d.type+" requires content");
+    for(const key of chartKeys[d.type]||[]){
+      if(key!=="indirect"&&key!=="direct"&&!d.items.some(b=>b.kind===(key==="row"?"cells":key)))throw new Error(d.type+" requires "+key);
+    }
+    if(d.type==="blast"&&!d.items.some(b=>b.kind==="direct"||b.kind==="indirect"))throw new Error("blast requires direct or indirect items");
+    return;
+  }
+  if(d.type==="research"){if(!d.items.length)throw new Error("research requires steps");return}
+  if(d.type==="decision"){
+    if(!d.lanes.length)throw new Error("decision requires groups");
+    for(const g of d.lanes)if(g.items.filter(o=>o.selected).length!==1)bad(g.line,"each group needs exactly one option with selected=yes");
+    return;
+  }
   if(d.type==="checklist"){if(!d.items.length)throw new Error("checklist requires tasks");return}
   if(d.type==="kanban"||d.type==="resources"){
     if(!d.lanes.length)throw new Error(d.type+" requires groups");
@@ -308,11 +445,13 @@ function avatar(x,y,agent,p,override){
   return rect(x,y,22,22,tint(c,"20",p.card),"none",7)+text(x+11,y+15,Array.from(agent)[0]?.toUpperCase()||"?",c,11,550,'text-anchor="middle"');
 }
 function svgRoot(w,h,p,body,title,opts={}){
-  const max=Number(opts.width||0);if(!Number.isFinite(max)||max<0||!Number.isInteger(max))throw new Error("width must be a nonnegative integer");const scale=max>0?Math.min(1,max/Math.max(w,h)):1;
-  const realW=Math.max(1,Math.floor(w*scale)),realH=Math.max(1,Math.floor(h*scale));
+  if(opts.bodyOnly)return {w,h,body};
+  const max=Number(opts.width||0);if(!Number.isFinite(max)||max<0||!Number.isInteger(max))throw new Error("width must be a nonnegative integer");// crop trims that many units from every side, so pop-up cards end at their own edge.
+  const crop=opts.crop||0,vw=w-crop*2,vh=h-crop*2,scale=max>0?Math.min(1,max/Math.max(vw,vh)):1;
+  const realW=Math.max(1,Math.floor(vw*scale)),realH=Math.max(1,Math.floor(vh*scale));
   const bg=opts.transparent?"none":opts.bg||p.page;
   if(bg!=="none"&&!/^#[0-9a-f]{3}([0-9a-f]{3})?([0-9a-f]{2})?$/i.test(bg)&&!/^transparent$/i.test(bg))throw new Error("custom design background must be a hex color or transparent");
-  return {width:realW,height:realH,svg:'<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="'+escape(title)+'" width="'+realW+'" height="'+realH+'" viewBox="0 0 '+w+' '+h+'" font-family="'+FONT+'"><title>'+escape(title)+'</title><defs><style>'+fontCSS+'text{font-variant-numeric:tabular-nums;letter-spacing:-0.12px}</style></defs>'+rect(0,0,w,h,bg)+body+'</svg>'};
+  return {width:realW,height:realH,svg:'<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="'+escape(title)+'" width="'+realW+'" height="'+realH+'" viewBox="'+crop+' '+crop+' '+vw+' '+vh+'" font-family="'+FONT+'"><title>'+escape(title)+'</title><defs><style>'+fontCSS+'text{font-variant-numeric:tabular-nums;letter-spacing:-0.12px}</style></defs>'+rect(0,0,w,h,bg)+body+'</svg>'};
 }
 function board(d,p,opts){
   const on=k=>d.visible.has(k);
@@ -427,7 +566,7 @@ function treemap(d,p,opts){
   for(const t of tiles){
     const gap=Math.min(2,t.w/3,t.h/3),x=t.x+gap/2,y=t.y+gap/2,tw=t.w-gap,th=t.h-gap;
     if(tw<=0||th<=0)continue;
-    const col=on("colors")?p[categories[t.kind.toLowerCase()]||"muted"]:p.muted,r=Math.min(6,tw/4,th/4);
+    const col=on("colors")?p[categories[t.kind.toLowerCase()]||"muted"]:p.muted,r=Math.min(10,tw/4,th/4);
     const label=[on("labels")?t.title:"",on("values")?formatValue(t.value):"",on("categories")?t.kind:""].filter(Boolean).join(" · ");
     body+='<g>'+ (label?'<title>'+escape(label)+'</title>':"");
     if(on("tiles"))body+=rect(x,y,tw,th,on("colors")?tint(col,"20",p.card):p.surface,on("borders")?tint(col,"50",p.card):"none",r);
@@ -504,7 +643,7 @@ function checklist(d,p,opts){
   const content=Math.max(200,...d.items.map(t=>Math.max(measured(t.label,15),on("details")?measured(t.detail||"",13):0)));
   const w=Math.ceil(Math.max(320,Math.min(640,content+iconSpace+statusSpace+60),on("title")?Math.min(640,measured(d.title,20)+64):0));
   const width=w-60-iconSpace-statusSpace,heading=on("title")?wrap(d.title,w-52,20,4):[];
-  const header=heading.length?34+heading.length*24:24;
+  const header=heading.length?34+heading.length*24:on("progress")?34:24;
   let y=header+(on("progress")?21:0),body="";
   const complete=d.items.filter(t=>t.status==="passed").length;
   if(on("title"))heading.forEach((l,i)=>{body+=text(26,40+i*24,l,p.ink,20,550)});
@@ -516,9 +655,10 @@ function checklist(d,p,opts){
     const col=layoutColor(d,task,p,p[statuses[task.status][1]]);
     const labels=wrap(task.label,width,15,4),details=on("details")&&task.detail?wrap(task.detail,width,13,4):[];
     const h=Math.max(38,14+labels.length*19+details.length*16),cy=y+18;
+    if(task.status==="running")body+=rect(18,y,w-36,h-2,p.surface,"none",10);
     if(on("icons")){
       const filled=task.status==="passed";
-      body+=rect(27,cy-10,21,21,filled?col:p.surface,filled?col:tint(col,"90",p.card),6);
+      body+=rect(27,cy-11,22,22,filled?col:p.tile,filled?col:p.ring,7);
       if(task.status!=="idle")body+=statusMark(37.5,cy+.5,task.status,filled?contrastInk(col):col,.95);
     }
     let ty=y+23;const tx=27+iconSpace;
@@ -532,6 +672,248 @@ function checklist(d,p,opts){
   if(on("frame"))body=rect(12,12,w-24,height-24,p.card,p.border,14)+body;
   return svgRoot(w,height,p,body,d.title,opts);
 }
+// Research and decision cards: a tinted shell carrying the title, with a raised
+// white panel inside. Radii are concentric: 22 shell, 16 panel, 10 rows.
+const softPalettes={
+  light:{page:"#ffffff",shell:"#f4f4f5",card:"#ffffff",ring:"#e6e6e8",surface:"#f2f2f4",strong:"#e4e4e7",tile:"#ffffff",ink:"#18181b",muted:"#6e6e76",blue:"#3d6dff",green:"#23875a",amber:"#b26a00",red:"#cf3b40",purple:"#5b4fe0",shadow:".09"},
+  dark:{page:"#0a0a0b",shell:"#19191b",card:"#0d0d0d",ring:"#2a2a2d",surface:"#18181a",strong:"#262629",tile:"#1c1c1f",ink:"#ededed",muted:"#8f8f8f",blue:"#5b8cff",green:"#45d483",amber:"#f7b955",red:"#ff6166",purple:"#a49bff",shadow:".5"},
+};
+// Native modes use the soft surface; the flowchart renderer keeps `palettes`.
+const nativePalettes=Object.fromEntries(["light","dark"].map(k=>{
+  const soft=softPalettes[k];
+  return [k,{...palettes[k],...soft,border:soft.ring,track:soft.strong}];
+}));
+function softShell(d,w,panelHeight,titleLines,p){
+  const top=titleLines.length?26+titleLines.length*20:6,h=top+panelHeight+18;
+  let b='<defs><filter id="lift" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#000000" flood-opacity="'+p.shadow+'"/></filter></defs>';
+  b+=rect(12,12,w-24,h-24,p.shell,"none",22);
+  titleLines.forEach((l,i)=>{b+=text(34,38+i*20,l,p.ink,14,550)});
+  b+=rect(18,top,w-36,panelHeight,p.card,p.ring,16,'filter="url(#lift)"');
+  return {top,height:h,svg:b};
+}
+function research(d,p,opts){
+  const on=k=>d.visible.has(k),w=480,x=24,rw=w-48,tx=on("icons")?x+46:x+12,width=w-tx-100;
+  const title=on("title")?wrap(d.title,w-68,14,3):[];
+  const rows=(on("rows")?d.items:[]).map(step=>{
+    const labels=wrap(step.label,width,14,3),meter=on("meters")?step.meter:null;
+    const details=on("details")&&step.detail?wrap(step.detail,width,12.5,4):[];
+    return {step,meter,labels,details,h:Math.max(44,18+labels.length*18+details.length*17)};
+  });
+  const panel=12+rows.reduce((a,r)=>a+r.h+4,0)-(rows.length?4:0);
+  const frame=softShell(d,w,Math.max(56,panel),title,p);
+  let y=frame.top+6,body=on("frame")?frame.svg:title.map((l,i)=>text(34,38+i*20,l,p.ink,14,550)).join("");
+  for(const {step,meter,labels,details,h} of rows){
+    const col=p[statuses[step.status][1]]||p.muted,cy=y+h/2;
+    if(step.status==="running")body+=rect(x,y,rw,h,p.surface,"none",10);
+    if(meter)body+=rect(x,y,rw,h,p.surface,"none",10)+rect(x,y,rw*meter.value/meter.max,h,p.strong,"none",10);
+    if(on("icons")){
+      body+=rect(x+11,cy-11,22,22,p.tile,p.ring,7);
+      if(step.status!=="idle")body+=statusMark(x+22,cy,step.status,col,.85);
+    }
+    let ty=y+(h-(labels.length*18+details.length*17))/2+13;
+    for(const l of labels){body+=text(tx,ty,l,step.status==="idle"?p.muted:p.ink,14,500);ty+=18}
+    for(const l of details){body+=text(tx,ty,l,p.muted,12.5);ty+=17}
+    if(meter)body+=text(w-x-12,cy+5,meter.value+" / "+meter.max+(step.unit?" "+step.unit:""),p.ink,13,500,'text-anchor="end"');
+    y+=h+4;
+  }
+  return svgRoot(w,frame.height,p,body,d.title,opts);
+}
+function decisionMoney(cents,approx,currency){
+  const digits=cents%100?2:0;
+  const s=new Intl.NumberFormat("en-US",{style:"currency",currency:currency||"USD",minimumFractionDigits:digits,maximumFractionDigits:digits}).format(cents/100);
+  return (approx?"~":"")+s;
+}
+// A static snapshot of one choice per group. The total is always derived here.
+function decision(d,p,opts){
+  const on=k=>d.visible.has(k),w=480,x=24,rw=w-48;
+  const title=on("title")?wrap(d.title,w-68,14,3):[];
+  const top=title.length?26+title.length*20:6;
+  let y=top+6,body="";
+  if(on("total")){
+    const picked=d.lanes.map(g=>g.items.find(o=>o.selected));
+    const sum=decisionMoney(picked.reduce((a,o)=>a+o.cents,0),picked.some(o=>o.approx),d.currency);
+    body+=text(x+14,y+40,sum,p.ink,34,600,'style="letter-spacing:-1px"');
+    if(d.per)body+=text(x+14+measured(sum,34),y+40,"per "+d.per,p.muted,13);
+    y+=54;
+  }
+  if(on("options"))for(const g of d.lanes){
+    y+=8;
+    body+=text(x+12,y+14,fit(g.label,rw-24,12),p.muted,12,500);
+    y+=24;
+    for(const o of g.items){
+      const price=decisionMoney(o.cents,o.approx,d.currency),width=rw-72-measured(price,14);
+      const labels=wrap(o.label,width,14,2);
+      const notes=[...(on("details")&&o.detail?wrap(o.detail,width,12.5,3).map(l=>[l,p.muted]):[]),...(on("warnings")&&o.warn?wrap(o.warn,width,12.5,3).map(l=>[l,p.amber]):[])];
+      const text_h=labels.length*18+notes.length*17,h=Math.max(44,18+text_h),cy=y+h/2;
+      body+='<g data-selected="'+o.selected+'">';
+      if(o.selected)body+=rect(x,y,rw,h,p.strong,"none",10);
+      body+=o.selected?rect(x+11,cy-11,22,22,p.blue,p.blue,7)+statusMark(x+22,cy,"passed","#ffffff",.95):rect(x+11,cy-11,22,22,p.tile,p.ring,7);
+      let ty=y+(h-text_h)/2+13;
+      for(const l of labels){body+=text(x+46,ty,l,p.ink,14,500);ty+=18}
+      for(const [l,c] of notes){body+=text(x+46,ty,l,c,12.5);ty+=17}
+      body+=text(w-x-12,cy+5,price,p.ink,14,o.selected?600:450,'text-anchor="end"')+'</g>';
+      y+=h+4;
+    }
+  }
+  if(on("risk")&&d.risk){
+    const lines=wrap(d.risk,rw-44,12.5,6),h=20+lines.length*18;
+    y+=8;
+    body+=rect(x,y,rw,h,tint(p.amber,"16",p.card),"none",10)+statusMark(x+18,y+19,"blocked",p.amber,.9);
+    lines.forEach((l,i)=>{body+=text(x+34,y+23+i*18,l,p.ink,12.5)});
+    y+=h+4;
+  }
+  const frame=softShell(d,w,Math.max(56,y+2-top),title,p);
+  const head=on("frame")?frame.svg:title.map((l,i)=>text(34,38+i*20,l,p.ink,14,550)).join("");
+  return svgRoot(w,frame.height,p,head+body,d.title,opts);
+}
+function brief(d,p,opts){
+  const w=480,x=24,rw=w-48,title=d.visible.has("title")?wrap(d.title,w-68,14,3):[];
+  const top=title.length?26+title.length*20:6;
+  let y=top+6,body="",step=0;
+  // A tracker counts its own finished requests.
+  if(d.type==="tracker"&&d.visible.has("blocks")){
+    const rows=d.items.filter(b=>b.kind==="row"),done=rows.filter(b=>b.state==="done").length;
+    if(rows.length){body+=text(x+12,y+20,done+" of "+rows.length+" done",p.muted,13,500);y+=28}
+  }
+  let drawn=false;
+  for(const b of d.visible.has("blocks")?d.items:[]){
+    if(["center","direct","indirect"].includes(b.kind)){
+      if(drawn)continue;drawn=true;
+      const c=d.items.find(v=>v.kind==="center"),cx=w/2,cy=y+150;
+      body+=circle(cx,cy,140,tint(p.muted,"08",p.card),p.ring)+circle(cx,cy,88,p.surface,p.ring)+circle(cx,cy,42,tint(p.blue,"20",p.card));
+      wrap(c.text,76,12,3).forEach((l,i,a)=>{body+=text(cx,cy+4+(i-(a.length-1)/2)*15,l,p.ink,12,600,'text-anchor="middle"')});
+      for(const [kind,radius,color,turn] of [["direct",88,p.amber,-.5],["indirect",140,p.muted,.2]]){
+        const list=d.items.filter(v=>v.kind===kind);
+        list.forEach((v,i)=>{
+          const angle=turn+i*2*Math.PI/list.length,px=cx+radius*Math.cos(angle),py=cy+radius*Math.sin(angle);
+          const label=fit(v.text,120,12),lw=measured(label,12)+26,lx=Math.max(x,Math.min(x+rw-lw,px-lw/2));
+          body+=rect(lx,py-12,lw,24,p.tile,p.ring,12)+circle(lx+11,py,3.5,color)+text(lx+19,py+4,label,p.ink,12,500);
+        });
+      }
+      y+=304;
+      body+=text(x+12,y+12,"Amber: directly affected. Grey: indirectly.",p.muted,12);y+=20;
+      continue;
+    }
+    if(b.kind==="was"||b.kind==="now"){
+      const now=b.kind==="now",lines=wrap(b.text,rw-28,13.5,8),h=34+lines.length*20;
+      y+=6;
+      body+=rect(x,y,rw,h,now?tint(p.green,"16",p.card):p.surface,"none",10)+text(x+14,y+20,now?"Now correct":"Said before",now?p.green:p.muted,12,600);
+      lines.forEach((l,i)=>{body+=text(x+14,y+42+i*20,l,now?p.ink:p.muted,13.5,now?550:400,now?"":'text-decoration="line-through"')});
+      y+=h+2;continue;
+    }
+    if(b.kind==="event"){
+      if(drawn)continue;drawn=true;
+      const events=d.items.filter(v=>v.kind==="event"),days=Math.max(5,...events.map(v=>v.day+1));
+      const first=Math.floor(Math.min(...events.map(v=>v.from))/60),last=Math.ceil(Math.max(...events.map(v=>v.to))/60);
+      const left=x+38,cw=(rw-42)/days,hour=Math.min(38,380/(last-first)),top0=y+24;
+      for(let k=0;k<days;k++)body+=text(left+k*cw+cw/2,y+15,DAYS[k],p.muted,12,500,'text-anchor="middle"');
+      for(let h=first;h<=last;h++){const gy=top0+(h-first)*hour;body+=line(left,gy,x+rw-4,gy,p.ring)+text(left-6,gy+4,String(h).padStart(2,"0"),p.muted,10.5,400,'text-anchor="end"')}
+      for(let k=0;k<days;k++){
+        // Overlapping events share the column side by side and turn red.
+        const list=events.filter(v=>v.day===k).sort((a,b)=>a.from-b.from),lanes=[],placed=[];
+        for(const v of list){let lane=lanes.findIndex(end=>end<=v.from);if(lane<0)lane=lanes.length;lanes[lane]=v.to;placed.push({v,lane})}
+        for(const {v,lane} of placed){
+          const clash=list.some(o=>o!==v&&o.from<v.to&&v.from<o.to),lw=(cw-4)/lanes.length;
+          const ex=left+k*cw+2+lane*lw,ey=top0+(v.from/60-first)*hour,eh=Math.max(14,(v.to-v.from)/60*hour-2);
+          body+='<g data-clash="'+clash+'"><title>'+escape(v.text)+'</title>'+rect(ex,ey+1,lw-2,eh,tint(clash?p.red:p.blue,"28",p.card),"none",6)+text(ex+4,ey+12,fit(v.text,lw-8,10.5),p.ink,10.5,550)+'</g>';
+        }
+      }
+      y=top0+(last-first)*hour+10;
+      // Narrow lanes truncate names, so spell out each clash in full.
+      const time=m=>String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0");
+      const sorted=[...events].sort((a,b)=>a.day-b.day||a.from-b.from);
+      for(const [i,one] of sorted.entries())for(const two of sorted.slice(i+1)){
+        if(one.day!==two.day||two.from>=one.to)continue;
+        const note=DAYS[one.day]+" "+time(two.from)+": "+one.text+" overlaps "+two.text;
+        for(const l of wrap(note,rw-24,12.5,2)){body+=text(x+12,y+14,l,p.red,12.5,500);y+=18}
+      }
+      continue;
+    }
+    if(b.kind==="hero"){
+      const size=measured(b.text,32)>rw-24?22:32;
+      for(const l of wrap(b.text,rw-24,size,2)){body+=text(x+12,y+size+4,l,p.ink,size,600,'style="letter-spacing:-.8px"');y+=size+8}
+      if(b.caption)y+=6;
+      if(b.caption)for(const l of wrap(b.caption,rw-24,13,3)){body+=text(x+12,y+12,l,p.muted,13);y+=18}
+      y+=8;
+    }else if(b.kind==="section"){
+      y+=8;body+=text(x+12,y+13,fit(b.text,rw-24,12),p.muted,12,500);y+=22;
+    }else if(b.kind==="row"){
+      const value=fit(b.value,130,14),was=fit(b.was,100,13),tag=fit(b.tag,100,12),tagW=tag?measured(tag,12)+16:0;
+      const right=(value?measured(value,14)+12:0)+(tag?tagW+10:0)+(was?measured(was,13)+28:0);
+      const lead=b.state||d.type==="plan",tx=lead?x+46:x+12,width=x+rw-12-right-tx;
+      const labels=wrap(b.text,width,14,3),details=b.detail?wrap(b.detail,width,12.5,5):[];
+      const th=labels.length*18+details.length*17,h=Math.max(40,18+th),cy=y+h/2;
+      if(d.type==="plan")step++;
+      if(lead){
+        const [mark,tone]=rowStates[b.state||"todo"],solid=b.state==="done";
+        body+=rect(x+11,cy-11,22,22,solid?p.blue:p.tile,solid?p.blue:p.ring,7);
+        if(mark)body+=statusMark(x+22,cy,mark,solid?"#ffffff":p[tone],.9);
+        else if(d.type==="plan")body+=text(x+22,cy+4,String(step),p.muted,12,600,'text-anchor="middle"');
+      }
+      let ty=y+(h-th)/2+13;
+      for(const l of labels){body+=text(tx,ty,l,p.ink,14,500);ty+=18}
+      for(const l of details){body+=text(tx,ty,l,p.muted,12.5);ty+=17}
+      let rx=x+rw-12;
+      if(value){body+=text(rx,cy+5,value,p.ink,14,600,'text-anchor="end"');rx-=measured(value,14)+10}
+      if(was){
+        body+=text(rx,cy+4,"→",p.muted,12,400,'text-anchor="end"');rx-=20;
+        body+=text(rx,cy+5,was,p.muted,13,400,'text-anchor="end" text-decoration="line-through"');rx-=measured(was,13)+10;
+      }
+      const tc=p[tones[b.tone||"muted"]];
+      if(tag)body+=rect(rx-tagW,cy-11,tagW,22,b.tone&&b.tone!=="muted"?tint(tc,"18",p.card):p.surface,"none",11)+text(rx-tagW/2,cy+4,tag,tc,12,550,'text-anchor="middle"');
+      y+=h+2;
+    }else if(b.kind==="months"){
+      const cols=Math.min(b.count,5),gap=6,cw=(rw-16-gap*(cols-1))/cols;
+      y+=4;
+      for(let i=0;i<b.count;i++){
+        const cx=x+8+(i%cols)*(cw+gap),cyy=y+Math.floor(i/cols)*48;
+        body+=rect(cx,cyy,cw,42,p.surface,"none",9)+text(cx+cw/2,cyy+17,MONTHS[(b.start+i)%12],p.muted,11.5,500,'text-anchor="middle"')+text(cx+cw/2,cyy+33,fit(b.each,cw-6,13),p.ink,13,600,'text-anchor="middle"');
+      }
+      y+=Math.ceil(b.count/cols)*48+4;
+    }else if(b.kind==="need"){
+      body+=text(x+12,y+18,fit((b.text||"Needed")+": "+b.value+" "+b.unit,rw-24,13),p.muted,13);y+=28;
+    }else if(b.kind==="option"){
+      const need=d.items.find(v=>v.kind==="need"),max=Math.max(need.value,...d.items.filter(v=>v.kind==="option").map(v=>v.value))||1;
+      const spare=Math.round((b.value-need.value)*100)/100,tone=spare<0?p.red:spare<b.value*.2?p.amber:p.green,bw=rw-24;
+      body+=text(x+12,y+16,fit(b.text,bw-130,14),p.ink,14,500)+text(x+rw-12,y+16,Math.abs(spare)+" "+need.unit+(spare<0?" short":" spare"),tone,13,550,'text-anchor="end"');
+      body+=rect(x+12,y+27,bw,8,p.surface,"none",4)+rect(x+12,y+27,bw*b.value/max,8,p.strong,"none",4)+rect(x+11+bw*need.value/max,y+23,2,16,p.ink,"none",1);
+      y+=50;
+    }else if(b.kind==="stage"){
+      const all=d.items.filter(v=>v.kind==="stage"),i=all.indexOf(b),prev=all[i-1];
+      body+=rect(x,y,rw,40,p.surface,"none",10);
+      if(b.value)body+=rect(x,y,Math.max(20,rw*b.value/(all[0].value||1)),40,p.strong,"none",10);
+      const shown=new Intl.NumberFormat("en-US").format(b.value),lost=prev&&prev.value?Math.round((1-b.value/prev.value)*100)+"% lost":"";
+      body+=text(x+12,y+25,fit(b.text,rw-200,14),p.ink,14,500)+text(x+rw-12,y+25,shown,p.ink,14,600,'text-anchor="end"');
+      if(lost)body+=text(x+rw-22-measured(shown,14),y+25,lost,p.red,12,500,'text-anchor="end"');
+      y+=44;
+    }else if(b.kind==="service"){
+      const n=b.days.length,gap=n>45?1:3,cw=(rw-24-gap*(n-1))/n,ok=[...b.days].filter(c=>c===".").length,known=[...b.days].filter(c=>c!=="-").length;
+      body+=text(x+12,y+16,fit(b.text,rw-160,14),p.ink,14,500)+text(x+rw-12,y+16,ok+" of "+known+" days ok",p.muted,12,400,'text-anchor="end"');
+      [...b.days].forEach((c,i)=>{body+=rect(x+12+i*(cw+gap),y+26,cw,20,{".":p.green,"!":p.amber,x:p.red,"-":p.strong}[c],"none",Math.min(3,cw/2))});
+      y+=58;
+    }else if(b.kind==="cols"){
+      const cw=(rw-72)/b.names.length;
+      b.names.forEach((s,i)=>{body+=text(x+64+i*cw+cw/2,y+16,fit(s,cw-2,11.5),p.muted,11.5,500,'text-anchor="middle"')});y+=24;
+    }else if(b.kind==="cells"){
+      const max=Math.max(1e-9,...d.items.filter(v=>v.values).flatMap(v=>v.values)),cw=(rw-72)/b.values.length;
+      body+=text(x+12,y+17,fit(b.text,50,12),p.muted,12);
+      b.values.forEach((v,i)=>{body+='<g><title>'+escape(String(v))+'</title>'+rect(x+64+i*cw+2,y,cw-4,26,tint(p.blue,Math.round(20+235*v/max).toString(16).padStart(2,"0"),p.card),"none",6)+'</g>'});
+      y+=30;
+    }else{
+      // text is a message body, note a warning, next the one thing to do.
+      const inset=b.kind==="text"?14:34,lines=b.text.split("\\n").flatMap(s=>s?wrap(s,rw-inset-14,13,12):[""]),h=20+lines.length*19;
+      y+=6;
+      body+=rect(x,y,rw,h,b.kind==="note"?tint(p.amber,"16",p.card):p.surface,"none",10);
+      if(b.kind==="note")body+=statusMark(x+18,y+20,"blocked",p.amber,.9);
+      if(b.kind==="next")body+=statusMark(x+18,y+20,"next",p.blue,.9);
+      lines.forEach((l,i)=>{body+=text(x+inset,y+24+i*19,l,p.ink,13,b.kind==="next"?550:400)});
+      y+=h+2;
+    }
+  }
+  const frame=softShell(d,w,Math.max(56,y+4-top),title,p);
+  const head=d.visible.has("frame")?frame.svg:title.map((l,i)=>text(34,38+i*20,l,p.ink,14,550)).join("");
+  return svgRoot(w,frame.height,p,head+body,d.title,opts);
+}
 function layoutColor(d,entry,p,fallback=p.muted){
   if(!d.visible.has("colors"))return fallback;
   return entry.color||p[statuses[entry.status||"idle"][1]]||fallback;
@@ -544,7 +926,7 @@ function layoutHeader(d,p,width){
 }
 function graphCard(d,p,n,x,y,w,h,owner=false){
   const on=k=>d.visible.has(k),col=layoutColor(d,n,p,p.muted);
-  let b=on("frame")?rect(x,y,w,h,owner?p.card:p.surface,p.border,8):"";
+  let b=on("frame")?rect(x,y,w,h,owner?p.surface:p.card,p.border,10):"";
   const icon=owner?on("avatars"):on("icons");
   if(icon)b+=owner?avatar(x+12,y+11,n.label,p,on("colors")?n.color:undefined):n.icon?miniIcon(x+10,y+8,n.icon,p,col):robot(x+12,y+10,p.ink);
   let tx=x+(icon?46:14),ty=y+27;
@@ -625,7 +1007,7 @@ function kanban(d,p,opts){
     const height=header+Math.max(28,...row.map(g=>on("rows")?g.items.reduce((n,item)=>n+(on("details")&&item.detail?58:40),0):0))+10;
     row.forEach((g,i)=>{
       const x=24+i*(cw+gap),col=layoutColor(d,g,p,p[statuses[g.status][1]]);
-      if(on("frame"))b+=rect(x,y,cw,height,p.surface,p.border,12);
+      if(on("frame"))b+=rect(x,y,cw,height,p.surface,"none",12);
       if(on("headers")){
         b+=text(x+14,y+23,fit(g.label.toUpperCase(),cw-55,12),on("colors")?col:p.muted,12,500,'letter-spacing=".6"');
         if(on("counts"))b+=text(x+cw-14,y+23,String(g.items.length),p.muted,12,550,'text-anchor="end"')
@@ -633,7 +1015,7 @@ function kanban(d,p,opts){
       let cy=y+header;
       if(on("rows"))for(const item of g.items){
         const h=on("details")&&item.detail?50:32,c=layoutColor(d,{...item,color:item.color||g.color,status:item.status||g.status},p,p[statuses[item.status||g.status][1]]);
-        if(on("frame"))b+=rect(x+8,cy,cw-16,h,p.card,p.border,7);
+        if(on("frame"))b+=rect(x+8,cy,cw-16,h,p.card,p.border,9);
         let lx=x+20;
         if(on("status")){b+=circle(lx+5,cy+16,7,"none",c)+statusMark(lx+5,cy+16,item.status||g.status,c,.67);lx+=21}
         const icon=on("icons")&&item.icon;
@@ -655,7 +1037,7 @@ function resources(d,p,opts){
     const height=header+Math.max(36,...row.map(g=>on("items")?Math.ceil(g.items.length/Number(g.columns||2))*ih:0))+12;
     row.forEach((g,i)=>{
       const x=24+i*(cw+gap);
-      if(on("frame"))b+=rect(x,y,cw,height,p.card,p.border,12);
+      if(on("frame"))b+=rect(x,y,cw,height,p.surface,"none",12);
       if(on("headers")){
         b+=text(x+14,y+25,fit(g.label.toUpperCase(),cw-(on("counts")?45:28),12),layoutColor(d,g,p,p.muted),12,500,'letter-spacing=".35"');
         if(on("counts"))b+=text(x+cw-14,y+25,String(g.items.length),p.muted,12,500,'text-anchor="end"')
@@ -667,7 +1049,7 @@ function resources(d,p,opts){
           b+='<g><title>'+escape(item.label)+'</title>'+miniIcon(tx+(tw-28)/2,ty+3,item.icon||item.label.slice(0,2),p,c)+'</g>';
           return;
         }
-        if(on("frame"))b+=rect(tx,ty,tw,h,p.surface,p.border,6);
+        if(on("frame"))b+=rect(tx,ty,tw,h,p.card,p.border,8);
         let lx=tx+8;
         if(on("icons")&&item.icon){b+=miniIcon(lx,ty+4,item.icon,p,c);lx+=34}
         if(on("labels"))b+=text(lx,ty+22,fit(item.label,tx+tw-lx-6,13),p.ink,13,500);
@@ -775,8 +1157,28 @@ export function renderDesign(source,mode,opts={}){
   if(opts.show)setVisibility(d,"show",opts.show,"CLI --show");
   if(opts.hide)setVisibility(d,"hide",opts.hide,"CLI --hide");
   const theme=opts.theme==="auto"||!opts.theme?d.theme:opts.theme;
-  const p=palettes[theme];if(!p)throw new Error("invalid theme "+theme);
-  return ({board,treemap,table,delegation,tree,kanban,resources,checklist}[mode])(d,p,opts);
+  if(!palettes[theme])throw new Error("invalid theme "+theme);
+  const p=nativePalettes[theme];
+  // Cards sit on someone else's background: alpha unless --bg is given.
+  opts={...opts,transparent:!opts.bg};
+  const draw={board,treemap,table,delegation,tree,kanban,resources,checklist,research,decision,update:brief,verdict:brief,plan:brief,draft:brief,approval:brief,changes:brief,evidence:brief,handoff:brief,fit:brief,blast:brief,uptime:brief,heatmap:brief,funnel:brief,week:brief,build:brief,tracker:brief,correction:brief}[mode];
+  if(!d.visible.has("frame"))return draw(d,p,opts);
+  if(mode==="research"||mode==="decision"||briefModes.has(mode))return draw(d,p,{...opts,crop:12});
+  return shelled(d,p,opts,draw);
+}
+// Draw the mode's content without its own title or outer card, then place it
+// in the shared shell and panel.
+function shelled(d,p,opts,draw){
+  const hidden=new Set(d.visible);hidden.delete("title");
+  // In other modes "frame" also styles the inner cards, so it stays.
+  if(["board","treemap","table","checklist"].includes(d.type))hidden.delete("frame");
+  const inner=draw({...d,visible:hidden},p,{bodyOnly:true});
+  const titled=d.visible.has("title");
+  const w=Math.ceil(Math.max(inner.w+12,titled?Math.min(560,measured(d.title,14)+72):0));
+  const title=titled?wrap(d.title,w-68,14,3):[];
+  const panel=inner.h-24,frame=softShell(d,w,panel,title,p);
+  const body=frame.svg+'<g transform="translate('+num((w-inner.w)/2)+' '+(frame.top-12)+')">'+inner.body+'</g>';
+  return svgRoot(w,frame.height,p,body,d.title,{...opts,crop:12});
 }
 export function findChrome(config={}){
   const choices=[process.env.PUPPETEER_EXECUTABLE_PATH,config.executablePath,"/usr/bin/chromium","/usr/bin/chromium-browser","/usr/bin/google-chrome","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean);

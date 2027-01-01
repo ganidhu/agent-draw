@@ -50,7 +50,7 @@ if(process.argv[2]==="--update"){
 }
 const opts = parseArgs(process.argv.slice(2));
 const inputExt = path.extname(opts.input).slice(1).toLowerCase();
-const custom = ["board", "treemap", "table", "delegation", "tree", "kanban", "resources", "checklist"].includes(inputExt);
+const custom = ["board", "treemap", "table", "delegation", "tree", "kanban", "resources", "checklist", "research", "decision", "update", "verdict", "plan", "draft", "approval", "changes", "evidence", "handoff", "fit", "blast", "uptime", "heatmap", "funnel", "week", "build", "tracker", "correction"].includes(inputExt);
 const theme = opts.theme === "light" ? "light" : "dark";
 const config = path.join(here, `config-${theme}.json`);
 const puppeteer = path.join(here, "puppeteer-config.json");

@@ -1,0 +1,8 @@
+build: Release build
+section: Done
+row: Features coded and tested | state=done
+section: Now
+row: Building the image | detail=28 GB free on the server | state=running
+section: To do
+row: Deploy | state=todo
+row: Run a test poll | state=todo

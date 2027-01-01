@@ -1,0 +1,5 @@
+tracker: Client requests
+row: Server specs | state=done | tag=Sent | tone=good
+row: New title on every profile | state=running | tag=In progress | tone=info
+row: New profile photo | state=todo | tag=Waiting
+row: Launch video | state=warn | tag=Blocked | tone=warn

@@ -1,0 +1,5 @@
+approval: Delete 3 old backups?
+row: Delete 3 database backups | detail=Target: staging storage
+row: Frees 42 GB | detail=Backups from March to May
+row: This cannot be undone | state=warn
+next: Reply go to delete them
